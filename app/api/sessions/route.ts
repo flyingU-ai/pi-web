@@ -13,9 +13,32 @@ import {
   getRunningRpcSessionIds,
 } from "@/lib/rpc-manager";
 import { startServerPerf } from "@/lib/perf";
-import { adminFromRequest, warehouseRoot, withWebAdmin } from "@/lib/web-admin-scope";
+import { pruneSessionMedia } from "@/lib/session-media";
+import { adminFromRequest, currentWebAdmin, warehouseRoot, withWebAdmin } from "@/lib/web-admin-scope";
 
 export const dynamic = "force-dynamic";
+
+/** Sweep at most hourly; this route polls every few seconds. */
+const MEDIA_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+let lastMediaSweepAt = 0;
+
+/**
+ * Drop media whose session is gone. Runs only on a full listing (a `summary=1`
+ * paint is the cheap path and can be served from a stale cache) and only when
+ * that listing is non-empty, so a scan that came back empty cannot delete files.
+ */
+function sweepOrphanedMedia(sessions: ReadonlyArray<{ id: string }>): void {
+  const now = Date.now();
+  if (now - lastMediaSweepAt < MEDIA_SWEEP_INTERVAL_MS || sessions.length === 0) return;
+  lastMediaSweepAt = now;
+  const admin = currentWebAdmin();
+  const live = new Set(sessions.map((session) => session.id));
+  void Promise.resolve().then(() => {
+    pruneSessionMedia(admin, live);
+  }).catch(() => {
+    // A sweep that fails is retried on the next window.
+  });
+}
 
 export async function GET(req: Request) {
   return withWebAdmin(req, () => getSessions(req));
@@ -47,6 +70,7 @@ async function getSessions(req: Request) {
     ]);
     perf?.span("scan+projects");
     const sessions = mergeSessionLists(persistedSessions, runtimeSessions);
+    if (!summary) sweepOrphanedMedia(persistedSessions);
     return perf?.attach(jsonResponse(
       req,
       {

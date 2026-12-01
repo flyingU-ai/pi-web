@@ -802,40 +802,46 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const hasUnlistedRunningSession = newlyRunning.some(
       (id) => !allSessions.some((session) => session.id === id),
     );
-    // A run that ended anywhere (including the session you are looking at) moves
-    // its row to the head of its group. The unread/notification path above skips
+    const rootIdOf = (id: string): string => {
+      const row = allSessions.find((session) => session.id === id);
+      return row?.relation?.kind === "subagent" ? row.relation.parentSessionId : id;
+    };
+    // The first poll after mount sees every running session as "new". Stamping
+    // those would lift half the list at once on a reload, so the baseline pass
+    // only records what is already running.
+    const isBaselinePoll = !runningSeenRef.current;
+    runningSeenRef.current = true;
+
+    if (!isBaselinePoll && newlyRunning.length > 0) {
+      // Starting a run is what moves a row: the family gets the current time as
+      // its activity, so it lands at the head of its group and stays there while
+      // it streams (the value is frozen, not re-read from mtime).
+      const startedAt = Date.now();
+      const startedRoots = new Set(newlyRunning.map(rootIdOf));
+      setRunStartedAt((current) => {
+        const next = { ...current };
+        for (const id of startedRoots) next[id] = startedAt;
+        return next;
+      });
+    }
+    // A run that ended anywhere (including the session you are looking at) keeps
+    // its row at the head of its group. The unread/notification path above skips
     // the selected session; this one must not.
     const finished = [...previous].filter((id) => !runningSessionIds.has(id));
-    if (finished.length > 0) {
+    if (!isBaselinePoll && finished.length > 0) {
       const finishedAt = Date.now();
+      const finishedRoots = new Set(finished.map(rootIdOf));
       setCompletedAt((current) => {
         const next = { ...current };
-        for (const id of finished) {
+        for (const id of finishedRoots) {
           if (knownSubagentIds.has(id)) continue;
           next[id] = finishedAt;
         }
         return next;
       });
-    }
-    // Freeze on start, thaw on finish: the row keeps its slot while it streams.
-    if (newlyRunning.length > 0 || finished.length > 0) {
-      const rootIdOf = (id: string): string => {
-        const row = allSessions.find((session) => session.id === id);
-        return row?.relation?.kind === "subagent" ? row.relation.parentSessionId : id;
-      };
-      const startActivity = new Map<string, number>();
-      for (const id of newlyRunning) {
-        const row = allSessions.find((session) => session.id === id);
-        const parsed = row ? Date.parse(row.modified) : Number.NaN;
-        startActivity.set(rootIdOf(id), Number.isFinite(parsed) ? parsed : Date.now());
-      }
-      const thawed = finished.map(rootIdOf);
-      setFrozenActivity((current) => {
+      setRunStartedAt((current) => {
         const next = { ...current };
-        for (const id of thawed) delete next[id];
-        for (const [id, activity] of startActivity) {
-          if (next[id] == null) next[id] = activity;
-        }
+        for (const id of finishedRoots) delete next[id];
         return next;
       });
     }
@@ -861,18 +867,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       const next = new Set(prev);
       next.delete(selectedSessionId);
       return next;
-    });
-  }, [selectedSessionId]);
-
-  // Opening a session is "use": it moves the row to the head of its own group
-  // without waiting for the next JSONL write.
-  useEffect(() => {
-    if (!selectedSessionId) return;
-    const now = Date.now();
-    setLastUsedAt((prev) => {
-      const seen = prev[selectedSessionId];
-      if (typeof seen === "number" && now - seen < 5_000) return prev;
-      return { ...prev, [selectedSessionId]: now };
     });
   }, [selectedSessionId]);
 
@@ -1243,13 +1237,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       : null);
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => pinnedSessionIds(storageScope, browserPinStorage()));
-  // Recency stamps that make a row move without a write to its JSONL: opening a
-  // session and finishing a run. Kept in React state so ordering re-runs at once.
-  const [lastUsedAt, setLastUsedAt] = useState<Record<string, number>>({});
+  // Recency that makes a row move without a write to its JSONL: the moment a run
+  // started (and stopped streaming-shuffling) and the moment one finished. Kept
+  // in React state so ordering re-runs at once.
   const [completedAt, setCompletedAt] = useState<Record<string, number>>({});
-  // Families whose run is in flight keep the activity they had when it started,
-  // so streaming mtime bumps cannot shuffle rows under the pointer.
-  const [frozenActivity, setFrozenActivity] = useState<Record<string, number>>({});
+  // Families whose run is in flight: root id → the time the run started, used as
+  // their activity so the row sits at the head instead of chasing mtime.
+  const [runStartedAt, setRunStartedAt] = useState<Record<string, number>>({});
+  // First poll only records what is already running; see the effect below.
+  const runningSeenRef = useRef(false);
   const [sessionPair, setSessionPair] = useState<SessionPair | null>(null);
   // Shared per-admin copy: read once on mount / scope change, write through on
   // edit. Until that read lands the local copy is pushed, so both stay equal.
@@ -1267,7 +1263,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (remote.unread.length) {
         setUnreadSessionIds((prev) => new Set([...prev, ...remote.unread]));
       }
-      setLastUsedAt((prev) => mergeActivity(prev, remote.lastUsedAt));
       setCompletedAt((prev) => mergeActivity(prev, remote.completedAt));
       remoteStateReadyRef.current = true;
     });
@@ -1283,14 +1278,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       void writeRemoteUiState({
         pins: readPinsMap(browserPinStorage()),
         unread: [...unreadSessionIds],
-        lastUsedAt,
         completedAt,
       });
     }, 1200);
     return () => {
       if (remotePushTimerRef.current) clearTimeout(remotePushTimerRef.current);
     };
-  }, [pinnedIds, unreadSessionIds, lastUsedAt, completedAt]);
+  }, [pinnedIds, unreadSessionIds, completedAt]);
   useEffect(() => {
     setPinnedIds(pinnedSessionIds(storageScope, browserPinStorage()));
     setSessionPair(readPair(storageScope, browserPinStorage()));
@@ -1303,11 +1297,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const orderedFamilies = useMemo(
     () => orderSessionFamilies(listSessionFamilies(filteredSessions), {
       pinnedIds,
-      lastUsedAt,
       completedAt,
-      frozenActivity: new Map(Object.entries(frozenActivity)),
+      runStartedAt: new Map(Object.entries(runStartedAt)),
     }),
-    [filteredSessions, pinnedIds, lastUsedAt, completedAt, frozenActivity],
+    [filteredSessions, pinnedIds, completedAt, runStartedAt],
   );
   const sessionFamilies = orderedFamilies.families;
   const pinnedCount = orderedFamilies.pinnedCount;
@@ -2074,6 +2067,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   key={family.root.id}
                   onFocus={() => setFocusedSessionId(family.root.id)}
                   onBlur={() => setFocusedSessionId(null)}
+                  className="session-row-slot"
                   style={{ position: "absolute", top: rowTop(index), left: 0, right: 0 }}
                 >
                   <SessionItem

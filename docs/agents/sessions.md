@@ -45,9 +45,12 @@ On mount `useAgentSession` loads the history, then `GET /api/sessions/[id]/state
 
 ## Sidebar ordering (pins, recency, completion)
 - `orderSessionFamilies()` (`lib/session-order.ts`) is the only ordering step: pinned families first, unpinned after, and **inside each group** newest activity wins. A family is pinned when *any* member id is pinned, so a fork or subagent of a pinned session stays pinned.
-- Activity is `max(modified, latestModified, lastUsedAt[id], completedAt[id])` over every member. `lastUsedAt` is stamped when a session is selected; `completedAt` when a run ends. Both live in `lib/ui-state.ts` (`lastUsedAt` / `completedAt`, same file as pins) so the order survives a second machine, and their values are merged with `max` on load. Pin order is now only the tie-break, never the primary sort.
+- Activity is `max(modified, latestModified, completedAt[id])` over every member. `completedAt` is stamped when a run **ends** and lives in `lib/ui-state.ts` (same file as pins) so the order survives a second machine; values merge with `max` on load.
+- There is no hop-on-click: selecting a row is deliberately not an ordering event, because the list moving under the pointer is what people complain about. Only news moves a row — a run starting or a run finishing.
 - A run that finishes **anywhere**, including the session you are looking at, stamps `completedAt` and moves that row to the head of its group. The unread/notification path still skips the selected session; ordering must not.
-- While a family has a running member, `frozenActivity` holds the activity it had when the run started, so streaming mtime bumps cannot shuffle rows under the pointer. The entry is dropped when the run ends.
+- A run that **starts** stamps `runStartedAt` (in memory, root id → start time) and that value becomes the family's activity: the row goes to the head of its group at once and stays there, because a frozen value cannot be re-read from streaming mtime. The entry is dropped when the run ends.
+- The first `/api/agent/running` poll after mount sees every running session as "new"; it only records the baseline (`runningSeenRef`), so a reload does not lift half the list at once.
+- Rows animate their `top` (`.session-row-slot`, 220 ms) so a reorder reads as movement rather than a jump; `prefers-reduced-motion` disables it.
 - The list is windowed at a fixed `SESSION_LIST_ITEM_HEIGHT`; the group boundary is a `SESSION_GROUP_GAP` of non-row space added to offsets after `pinnedCount`, not an extra row. Keep `getSessionListIndices()` free of that gap: the overscan already absorbs it.
 
 ## Running state polling + reconciliation

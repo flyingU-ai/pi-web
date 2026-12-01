@@ -1227,6 +1227,12 @@ pre, code {
   border-radius: 8px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
 }
+.image-preview-error {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
 
 .image-preview-close {
   position: absolute;
@@ -1879,8 +1885,20 @@ span.token.table {
   display: none;
 }
 
-/* Desktop sidebar: animate width */
-@media (min-width: 641px) {
+/* Session rows are absolutely positioned by index, so a reorder changes `top`
+   in one frame. Sliding makes the move readable instead of a jump; the whole
+   point is that the row *did* move, so the animation is the affordance. */
+.session-row-slot {
+  transition: top 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row-slot {
+    transition: none;
+  }
+}
+
+/* Desktop sidebar: animate width */@media (min-width: 641px) {
   .sidebar-overlay-backdrop {
     display: none !important;
   }

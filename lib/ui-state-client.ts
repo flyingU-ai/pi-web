@@ -6,8 +6,6 @@
 export interface RemoteUiState {
   pins: Record<string, string[]>;
   unread: string[];
-  /** sessionId → epoch ms of the last explicit open. */
-  lastUsedAt: Record<string, number>;
   /** sessionId → epoch ms of the last finished run. */
   completedAt: Record<string, number>;
 }
@@ -35,7 +33,6 @@ export async function readRemoteUiState(): Promise<RemoteUiState | null> {
     return {
       pins,
       unread: Array.isArray(data.unread) ? data.unread : [],
-      lastUsedAt: timestampMap(data.lastUsedAt),
       completedAt: timestampMap(data.completedAt),
     };
   } catch {

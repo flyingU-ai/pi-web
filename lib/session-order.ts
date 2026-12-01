@@ -3,15 +3,16 @@
  *
  * Two rules, in this order:
  *   1. Pinned families always sit above unpinned ones. The groups never mix.
- *   2. Inside a group, the most recently used family comes first. "Used" is the
- *      newest of: on-disk activity (`modified`), the moment the person opened it
- *      (`lastUsedAt`), and the moment a background run finished (`completedAt`),
- *      so a task that just completed jumps to the head of its own group.
+ *   2. Inside a group, the most recently active family comes first.
  *
- * While a run is in flight its family keeps the activity value it had when the
- * run started (`frozenActivity`), so streaming writes cannot make rows shuffle
- * under the pointer. The caller records the frozen value on start and drops it
- * on finish.
+ * "Active" is content activity, not attention: `modified` / `latestModified`
+ * plus two stamps the sidebar owns — the moment a run started (`runStartedAt`,
+ * in memory) and the moment one finished (`completedAt`, persisted). Selecting
+ * a row is deliberately not an event: a click must not reorder the list under
+ * the pointer, which is what people mean by "it moves when there is news".
+ *
+ * `runStartedAt` doubles as the freeze: while a family runs, that value *is* its
+ * activity, so streaming writes to the JSONL cannot shuffle rows mid-flight.
  *
  * `pinnedIds` matches any session id in the family, not only the root: a fork of
  * a pinned session stays in the pinned group.
@@ -23,10 +24,10 @@ export type ActivityMap = Readonly<Record<string, number | undefined>>;
 
 export interface OrderSessionFamiliesOptions {
   pinnedIds: readonly string[];
-  lastUsedAt?: ActivityMap;
+  /** Family root id → epoch ms of the last finished run. */
   completedAt?: ActivityMap;
-  /** root session id → activity when its run started. */
-  frozenActivity?: ReadonlyMap<string, number>;
+  /** Family root id → epoch ms the current run started. */
+  runStartedAt?: ReadonlyMap<string, number>;
 }
 
 export interface OrderedSessionFamilies {
@@ -45,18 +46,16 @@ function familyIds(family: SessionFamily): string[] {
   return [family.root.id, ...family.subagents.map((subagent) => subagent.id)];
 }
 
-/** Newest of disk activity, explicit open, and completion, over every member. */
+/** Newest of disk activity and completion, over every member of the family. */
 export function sessionFamilyActivity(
   family: SessionFamily,
-  opts: Pick<OrderSessionFamiliesOptions, "lastUsedAt" | "completedAt">,
+  opts: Pick<OrderSessionFamiliesOptions, "completedAt">,
 ): number {
   let activity = Math.max(
     parseTime(family.root.modified),
     parseTime(family.latestModified),
   );
   for (const id of familyIds(family)) {
-    const used = opts.lastUsedAt?.[id];
-    if (typeof used === "number" && used > activity) activity = used;
     const completed = opts.completedAt?.[id];
     if (typeof completed === "number" && completed > activity) activity = completed;
   }
@@ -80,8 +79,10 @@ export function orderSessionFamilies(
   const pinnedIds = opts.pinnedIds;
   const pinRank = new Map(pinnedIds.map((id, index) => [id, index]));
   const activityOf = (family: SessionFamily): number => {
-    const frozen = opts.frozenActivity?.get(family.root.id);
-    if (typeof frozen === "number") return frozen;
+    // A running family holds the value it got when the run started, which is
+    // also what put it at the head: one number, two jobs.
+    const started = opts.runStartedAt?.get(family.root.id);
+    if (typeof started === "number") return started;
     return sessionFamilyActivity(family, opts);
   };
 

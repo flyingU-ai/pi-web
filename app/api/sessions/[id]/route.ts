@@ -22,6 +22,9 @@ import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
 import { startServerPerf } from "@/lib/perf";
 import { computeSessionRevision } from "@/lib/session-revision";
+import { deleteSessionMedia } from "@/lib/session-media";
+import { forgetSessionActivity } from "@/lib/ui-state";
+import { currentWebAdmin } from "@/lib/web-admin-scope";
 import type { SessionEntry } from "@/lib/types";
 import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
@@ -225,6 +228,7 @@ async function deleteSession(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const admin = currentWebAdmin();
   try {
     const filePath = await resolveSessionPath(id);
     if (!filePath) {
@@ -353,6 +357,11 @@ async function deleteSession(
       invalidateSessionPathCache(deletedId);
       invalidateSessionManagerCache(deletedPath);
     }
+    // The figures this session rendered are copied under the session store, so a
+    // deleted session owns nothing: drop its copies and its recency stamps, or
+    // the media folder and ui-state grow forever.
+    deleteSessionMedia(admin, deletedSessionIds);
+    forgetSessionActivity(admin, deletedSessionIds);
     invalidateSessionListCache();
     perf?.span("unlink");
     const body = NextResponse.json({ ok: true });

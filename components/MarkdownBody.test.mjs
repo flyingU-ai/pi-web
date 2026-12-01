@@ -243,7 +243,11 @@ test("opens markdown images in the shared image preview", () => {
   const remoteHtml = renderMarkdown("![logo](https://example.com/logo.png)");
 
   assert.match(localHtml, /<button[^>]+aria-label="Preview image: chart"[^>]*>/);
-  assert.match(localHtml, /<img[^>]+src="\/api\/files\/home\/me\/project\/docs\/tmp\/chart\.png\?type=read"/);
+  // Inline figures ask for a downscaled WebP; the viewer gets the original.
+  assert.match(
+    localHtml,
+    /<img[^>]+src="\/api\/files\/home\/me\/project\/docs\/tmp\/chart\.png\?type=thumb&amp;w=1600"/,
+  );
   assert.match(localHtml, /<img[^>]+alt="chart"/);
   assert.match(remoteHtml, /<button[^>]+aria-label="Preview image: logo"[^>]*>/);
   assert.match(remoteHtml, /<img[^>]+src="https:\/\/example\.com\/logo\.png"/);

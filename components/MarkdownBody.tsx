@@ -11,6 +11,11 @@ import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 
 const MarkdownLinkContext = createContext(false);
 
+/** Inline figure width. One step below the viewer's, so a row costs little. */
+const INLINE_IMAGE_WIDTH = 1600;
+/** Viewer width. Still a resize: a 6000px screenshot is not shown at 6000px. */
+const PREVIEW_IMAGE_WIDTH = 2400;
+
 interface MarkdownBodyProps {
   children: string;
   className?: string;
@@ -101,9 +106,16 @@ function MarkdownImage({
   const filePath = href ? resolveLocalFileHref(href, cwd) : null;
   // The transcript names the file, so the file route may read a path outside the
   // browser's roots (`/tmp/...`) when the session is passed along.
-  const directSrc = filePath
-    ? `/api/files/${encodeFilePathForApi(filePath)}?type=read${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`
-    : href;
+  const fileUrl = (width: number | null) => {
+    if (!filePath) return href;
+    const query = new URLSearchParams({ type: width ? "thumb" : "read" });
+    if (width) query.set("w", String(width));
+    if (sessionId) query.set("sessionId", sessionId);
+    return `/api/files/${encodeFilePathForApi(filePath)}?${query.toString()}`;
+  };
+  // Inline rows get a downscaled WebP; the viewer below gets the original.
+  const directSrc = fileUrl(INLINE_IMAGE_WIDTH);
+  const directFullSrc = fileUrl(null);
   const [attempt, setAttempt] = useState<"direct" | "snapshot" | "failed">("direct");
   const [snapshotSrc, setSnapshotSrc] = useState<string | null>(null);
 
@@ -150,7 +162,13 @@ function MarkdownImage({
     );
   }
 
-  const imageSrc = attempt === "snapshot" ? snapshotSrc : directSrc;
+  const withWidth = (url: string | null | undefined, width: number) => {
+    if (!url) return url;
+    const separator = url.includes("?") ? "&" : "?";
+    return `${url}${separator}w=${width}`;
+  };
+  const imageSrc = attempt === "snapshot" ? withWidth(snapshotSrc, INLINE_IMAGE_WIDTH) : directSrc;
+  const previewSrc = attempt === "snapshot" ? withWidth(snapshotSrc, PREVIEW_IMAGE_WIDTH) : directFullSrc;
   const image = imageSrc
     // Dynamic local paths are served directly by the file API.
     // eslint-disable-next-line @next/next/no-img-element
@@ -158,7 +176,7 @@ function MarkdownImage({
     : null;
   if (!image || !imageSrc || insideLink) return image;
   return (
-    <ImagePreview src={imageSrc} alt={alt ?? ""} className="markdown-image">
+    <ImagePreview src={previewSrc || imageSrc} alt={alt ?? ""} className="markdown-image">
       {image}
     </ImagePreview>
   );

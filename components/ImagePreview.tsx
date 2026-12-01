@@ -16,6 +16,7 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
   const previewLabel = t("chat.previewImage");
   const triggerLabel = alt.trim() ? `${previewLabel}: ${alt}` : previewLabel;
   const [open, setOpen] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -27,6 +28,7 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
     const trigger = triggerRef.current;
 
     const previousOverflow = document.body.style.overflow;
+    setPreviewFailed(false);
     document.body.style.overflow = "hidden";
     dialog.showModal();
     closeButtonRef.current?.focus({ preventScroll: true });
@@ -89,7 +91,15 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
           }}
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="image-preview-image" src={src} alt={alt} />
+          <img
+            className="image-preview-image"
+            src={src}
+            alt={alt}
+            onError={() => setPreviewFailed(true)}
+          />
+          {previewFailed && (
+            <p className="image-preview-error" role="status">{t("chat.imageNotLoaded")}</p>
+          )}
           <button
             ref={closeButtonRef}
             type="button"

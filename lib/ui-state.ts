@@ -14,9 +14,7 @@ export interface UiState {
   /** `admin::projectKey` → pinned session ids, same shape as the local map. */
   pins?: Record<string, string[]>;
   unread?: string[];
-  /** sessionId → ms epoch of the moment the person opened it. Sidebar recency. */
-  lastUsedAt?: Record<string, number>;
-  /** sessionId → ms epoch of the last run that finished. Jumps a row to the head. */
+  /** sessionId → ms epoch of the last run that started or finished. */
   completedAt?: Record<string, number>;
 }
 
@@ -76,8 +74,6 @@ export function normalizeUiState(raw: unknown): UiState {
   const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const out: UiState = {};
   if (Array.isArray(rec.unread)) out.unread = cleanIds(rec.unread);
-  const lastUsedAt = cleanTimestamps(rec.lastUsedAt);
-  if (lastUsedAt) out.lastUsedAt = lastUsedAt;
   const completedAt = cleanTimestamps(rec.completedAt);
   if (completedAt) out.completedAt = completedAt;
   const pinsRaw = rec.pins;
@@ -118,4 +114,59 @@ export function writeUiState(admin: string, state: UiState): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Drop one admin's recency stamps for sessions that no longer exist.
+ *
+ * Called when a session is deleted, not on a timer: a stamp is the only record
+ * of "this row was used", so removing it early would silently reorder the list.
+ * `unread` and `pins` are pruned for the same deleted ids (a pin to a deleted
+ * session is dead weight the sidebar never renders).
+ */
+export function forgetSessionActivity(
+  admin: string,
+  sessionIds: Iterable<string>,
+): boolean {
+  const name = sanitizeWebAdmin(admin);
+  const removed = new Set<string>();
+  for (const id of sessionIds) {
+    const key = String(id || "").trim();
+    if (key && key.length <= MAX_ID_LEN) removed.add(key);
+  }
+  if (!name || removed.size === 0) return false;
+  const file = uiStatePath(name);
+  if (!file || !existsSync(file)) return false;
+  const state = readUiState(name);
+  let changed = false;
+
+  for (const key of ["completedAt"] as const) {
+    const map = state[key];
+    if (!map) continue;
+    for (const id of removed) {
+      if (id in map) {
+        delete map[id];
+        changed = true;
+      }
+    }
+    if (Object.keys(map).length === 0) delete state[key];
+  }
+  if (state.unread) {
+    const next = state.unread.filter((id) => !removed.has(id));
+    if (next.length !== state.unread.length) {
+      state.unread = next;
+      changed = true;
+    }
+  }
+  if (state.pins) {
+    for (const [scope, ids] of Object.entries(state.pins)) {
+      const next = ids.filter((id) => !removed.has(id));
+      if (next.length !== ids.length) {
+        changed = true;
+        if (next.length) state.pins[scope] = next;
+        else delete state.pins[scope];
+      }
+    }
+  }
+  return changed ? writeUiState(name, state) : false;
 }

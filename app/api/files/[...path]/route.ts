@@ -24,6 +24,8 @@ import { isHiddenOutsideGit, readFileTreeListing } from "@/lib/file-tree-visibil
 import { isDatePoolRoot, isPoolHeavyDir } from "@/lib/web-bash-guard";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { normalizeThumbWidth, renderThumbnail } from "@/lib/image-thumb";
+import { thumbCacheRoot } from "@/lib/session-media";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
@@ -48,7 +50,7 @@ import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { hasParentDirectorySegment } from "@/lib/path-security";
 import { readTextPreviewChunk } from "@/lib/text-preview";
 
-const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch"] as const;
+const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch", "thumb"] as const;
 type FileRequestType = typeof FILE_REQUEST_TYPES[number];
 const FILE_REQUEST_TYPE_SET = new Set<string>(FILE_REQUEST_TYPES);
 const MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
@@ -554,6 +556,39 @@ export async function GET(
       && !isExistingFilePathAllowed(existingAuthorizationPath, allowedRoots)
     ) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    // A downward-sized WebP for inline figures: a 20 MB plot still renders,
+    // and a row of previews costs the browser a fraction of a full decode.
+    // Any failure falls back to the original bytes, so this can only downgrade
+    // the picture, never break it.
+    if (type === "thumb") {
+      if (!stat?.isFile()) {
+        return NextResponse.json({ error: "Not a file" }, { status: 400 });
+      }
+      if (!getImageMime(filePath)) {
+        return NextResponse.json({ error: "Not an image" }, { status: 415 });
+      }
+      const thumbnail = await renderThumbnail(
+        filePath,
+        normalizeThumbWidth(request.nextUrl.searchParams.get("w")),
+        thumbCacheRoot(admin),
+      );
+      if (thumbnail) {
+        return new Response(thumbnail.body as unknown as BodyInit, {
+          headers: {
+            // Keyed by path + mtime + size + width: replaced only when the file changes.
+            "Cache-Control": "private, max-age=86400, immutable",
+            "Content-Type": thumbnail.contentType,
+            "Content-Length": String(thumbnail.body.length),
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (stat.size > IMAGE_PREVIEW_MAX_BYTES) {
+        return NextResponse.json({ error: "Image too large (>10MB)" }, { status: 413 });
+      }
+      return streamFile(filePath, stat, getImageMime(filePath)!, request.headers.get("range"));
     }
 
     if (type === "read") {
