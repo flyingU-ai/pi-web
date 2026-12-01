@@ -1,16 +1,21 @@
 // Cache session-list metadata without building the SDK's unused allMessagesText.
-// Normal listings rescan only new/changed files; summary listings reuse whatever
-// the index already holds and fall back to header/stat metadata for the files
-// that changed, which a later normal listing hydrates.
+// Normal listings parse only the bytes a session grew by; summary listings reuse
+// whatever the index already holds and fall back to header/stat metadata for the
+// files that changed, which a later normal listing hydrates.
+//
+// Big files are ordinary files here. There used to be a "over 20 MB, header only"
+// short-circuit, which could not read a name (it lives at the end of the file) and
+// cached that nameless row, so every large session showed an id prefix forever.
+// The resumable scan in `session-jsonl-scan.ts` removed the need for it.
 // ponytail: size/mtime fingerprints miss same-size edits with restored mtime;
-// use content hashes if detecting those edits becomes necessary.
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from "node:fs";
+// the header hash catches the rewrites this app performs, not arbitrary ones.
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { scanSessionJsonl, type JsonlResumePoint, type JsonlScan } from "./session-jsonl-scan";
 
 export interface ScannedSessionInfo {
 	path: string;
@@ -32,12 +37,24 @@ interface Fingerprint {
 }
 
 const SUMMARY_HEADER_MAX_BYTES = 64 * 1024;
-/** Skip full transcript parse for giant jsonl; header/stat is enough for the list. */
-export const OVERSIZED_SESSION_BYTES = 20 * 1024 * 1024;
 
 interface IndexEntry {
 	fp: Fingerprint;
 	info: ScannedSessionInfo;
+	/**
+	 * Running counters for a scan that reached EOF, so the next pass can parse
+	 * only the bytes the file grew by. Absent means "no trustworthy offsets":
+	 * the file is rescanned from zero.
+	 */
+	scan?: PersistedScan;
+}
+
+interface PersistedScan {
+	bytes: number;
+	messages: number;
+	activityMs: number;
+	first: string;
+	headerHash: string;
 }
 
 type RawEntry = Record<string, unknown>;
@@ -128,124 +145,49 @@ function deferredSessionInfo(
 	};
 }
 
-function extractTextContent(message: RawEntry): string {
-	const content = message.content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter(
-			(block): block is { type: string; text: string } =>
-				!!block &&
-				typeof block === "object" &&
-				(block as RawEntry).type === "text" &&
-				typeof (block as RawEntry).text === "string",
-		)
-		.map((block) => block.text)
-		.join(" ");
-}
-
-function activityTimeOf(entry: RawEntry): number | undefined {
-	const message = entry.message as RawEntry | undefined;
-	if (
-		!message ||
-		typeof message.role !== "string" ||
-		!("content" in message) ||
-		(message.role !== "user" && message.role !== "assistant")
-	) {
-		return undefined;
-	}
-	if (typeof message.timestamp === "number") return message.timestamp;
-	const t = new Date(entry.timestamp as string).getTime();
-	return Number.isNaN(t) ? undefined : t;
-}
-
-// Uses the SDK's buildSessionInfo() semantics for displayed metadata.
-export async function scanSessionFileInfo(
+/**
+ * Fold a jsonl scan into the row shape the sidebar renders, with the SDK's
+ * `buildSessionInfo()` precedence for `modified`.
+ */
+function scannedSessionInfo(
 	filePath: string,
-): Promise<ScannedSessionInfo | null> {
-	try {
-		const stats = await stat(filePath);
-		let header: RawEntry | null = null;
-		let name: string | undefined;
-		let messageCount = 0;
-		let firstMessage = "";
-		let lastActivityTime: number | undefined;
+	scan: JsonlScan,
+	complete: boolean,
+): ScannedSessionInfo {
+	const { state } = scan;
+	const modified = state.activityMs > 0
+		? new Date(state.activityMs)
+		: scan.createdMs > 0
+			? new Date(scan.createdMs)
+			: new Date(scan.mtimeMs);
+	return {
+		path: filePath,
+		id: scan.id,
+		cwd: scan.cwd,
+		name: state.name,
+		parentSessionPath: scan.parentSessionPath,
+		created: new Date(scan.createdMs),
+		modified,
+		messageCount: state.messages,
+		firstMessage: state.first || "(no messages)",
+		...(complete ? {} : { detailsPending: true }),
+	};
+}
 
-		const rl = createInterface({
-			input: createReadStream(filePath, { encoding: "utf8" }),
-			crlfDelay: Infinity,
-		});
-
-		for await (const line of rl) {
-			const entry = parseLine(line);
-			if (!entry) continue;
-
-			if (!header) {
-				if (entry.type !== "session") return null;
-				header = entry;
-				continue;
-			}
-
-			if (entry.type === "session_info") {
-				name =
-					typeof entry.name === "string" && entry.name.trim()
-						? entry.name.trim()
-						: undefined;
-			}
-			if (entry.type !== "message") continue;
-			messageCount++;
-
-			const activityTime = activityTimeOf(entry);
-			if (typeof activityTime === "number") {
-				lastActivityTime = Math.max(lastActivityTime ?? 0, activityTime);
-			}
-
-			const message = entry.message as RawEntry | undefined;
-			if (
-				!message ||
-				typeof message.role !== "string" ||
-				!("content" in message)
-			)
-				continue;
-			if (message.role !== "user" && message.role !== "assistant") continue;
-
-			const textContent = extractTextContent(message);
-			if (!textContent) continue;
-			if (!firstMessage && message.role === "user") firstMessage = textContent;
-		}
-
-		if (!header) return null;
-
-		const cwd = typeof header.cwd === "string" ? header.cwd : "";
-		const parentSessionPath =
-			typeof header.parentSession === "string"
-				? header.parentSession
-				: undefined;
-		const headerTime =
-			typeof header.timestamp === "string"
-				? new Date(header.timestamp).getTime()
-				: NaN;
-		const modified =
-			typeof lastActivityTime === "number" && lastActivityTime > 0
-				? new Date(lastActivityTime)
-				: !Number.isNaN(headerTime)
-					? new Date(headerTime)
-					: stats.mtime;
-
-		return {
-			path: filePath,
-			id: header.id as string,
-			cwd,
-			name,
-			parentSessionPath,
-			created: new Date(header.timestamp as string),
-			modified,
-			messageCount,
-			firstMessage: firstMessage || "(no messages)",
-		};
-	} catch {
-		return null;
-	}
+/** Only a pass that reached EOF may be resumed from, and only via its own bookkeeping. */
+function resumePointOf(entry: IndexEntry | undefined): JsonlResumePoint | null {
+	if (!entry?.scan) return null;
+	return {
+		id: entry.info.id,
+		headerHash: entry.scan.headerHash,
+		state: {
+			bytes: entry.scan.bytes,
+			messages: entry.scan.messages,
+			activityMs: entry.scan.activityMs,
+			first: entry.scan.first,
+			...(entry.info.name ? { name: entry.info.name } : {}),
+		},
+	};
 }
 
 async function enumerateSessionFiles(sessionsDir: string): Promise<string[]> {
@@ -312,6 +254,15 @@ function indexFilePath(sessionsDir = "", isolated = false): string {
 	return join(sessionsDir, ".pi-web-scan-index.json");
 }
 
+function isValidScan(value: RawEntry): value is RawEntry & PersistedScan {
+	const { bytes, messages, activityMs, first, headerHash } = value;
+	return typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0
+		&& typeof messages === "number" && Number.isSafeInteger(messages) && messages >= 0
+		&& typeof activityMs === "number" && Number.isFinite(activityMs)
+		&& typeof first === "string"
+		&& typeof headerHash === "string";
+}
+
 function loadPersistedIndex(sessionsDir = "", isolated = false): void {
 	if (!isolated) {
 		if (globalThis.__piWebScanIndexLoaded) return;
@@ -345,6 +296,10 @@ function loadPersistedIndex(sessionsDir = "", isolated = false): void {
 			const created = new Date(info.created);
 			const modified = new Date(info.modified);
 			if (!Number.isFinite(created.getTime()) || !Number.isFinite(modified.getTime())) continue;
+			// A missing/invalid `scan` block is not fatal: the row keeps its
+			// details, and the next full listing rescans the file from zero
+			// (which is also how a stale pre-upgrade entry heals itself).
+			const scan = isRecord(entry.scan) && isValidScan(entry.scan) ? entry.scan : undefined;
 			index.set(pathKey, {
 				fp: { size: fp.size, mtimeMs: fp.mtimeMs },
 				info: {
@@ -358,6 +313,7 @@ function loadPersistedIndex(sessionsDir = "", isolated = false): void {
 					created,
 					modified,
 				},
+				...(scan ? { scan } : {}),
 			});
 		}
 	} catch {
@@ -427,7 +383,11 @@ export async function listSessionsIncremental(
 		}),
 	);
 
-	const changed: Array<{ filePath: string; fp: Fingerprint; resultIndex: number }> = [];
+	const changed: Array<{
+		filePath: string;
+		resultIndex: number;
+		resume: JsonlResumePoint | null;
+	}> = [];
 	const results: (ScannedSessionInfo | null)[] = new Array(files.length).fill(null);
 	const mtimes: number[] = new Array(files.length).fill(Number.NEGATIVE_INFINITY);
 	for (const [resultIndex, { filePath, fp }] of fingerprints.entries()) {
@@ -437,36 +397,60 @@ export async function listSessionsIncremental(
 		}
 		mtimes[resultIndex] = fp.mtimeMs;
 		const cached = index.get(filePath);
-		if (hasMatchingFingerprint(cached, fp)) {
-			// Complete details are already in memory and the index is persisted
-			// across restarts, so on the common warm path every unchanged file
-			// can paint its real count and first message immediately. Blanking
-			// them would cost a request to get back what we are already holding.
+		// Details are only reusable when the file is byte-identical to the scan
+		// that produced them. A "pending" row never counts as reusable: that is
+		// how a nameless summary could survive every later listing.
+		const reusable = hasMatchingFingerprint(cached, fp) && cached.info.detailsPending !== true;
+		if (reusable && cached.scan) {
 			results[resultIndex] = cached.info;
 			continue;
 		}
-		if (deferDetails || fp.size >= OVERSIZED_SESSION_BYTES) {
+		if (deferDetails) {
 			// Header and stat only: a later normal listing fills in the transcript
 			// details, so a first paint does not wait on parsing every file.
-			// Oversized files stay on the header path even for a "full" listing.
-			const summary = deferredSessionInfo(filePath, fp);
-			if (summary) {
-				results[resultIndex] = summary;
-				if (fp.size >= OVERSIZED_SESSION_BYTES) index.set(filePath, { fp, info: summary });
-			} else index.delete(filePath);
+			// Summary rows are never written to the index — a partial row cached
+			// by fingerprint outlives the file change that should refresh it.
+			const summary = reusable ? cached.info : deferredSessionInfo(filePath, fp);
+			if (summary) results[resultIndex] = summary;
+			else index.delete(filePath);
 			continue;
 		}
-		changed.push({ filePath, fp, resultIndex });
+		changed.push({ filePath, resultIndex, resume: resumePointOf(cached) });
 	}
 
-	await runPool(changed, async ({ filePath, fp, resultIndex }) => {
-		const info = await scanSessionFileInfo(filePath);
-		if (info) {
-			index.set(filePath, { fp, info });
-			results[resultIndex] = info;
-		} else {
-			index.delete(filePath);
+	await runPool(changed, async ({ filePath, resultIndex, resume }) => {
+		let scan: JsonlScan | null = null;
+		try {
+			scan = scanSessionJsonl(filePath, resume);
+		} catch {
+			scan = null;
 		}
+		if (!scan) {
+			index.delete(filePath);
+			return;
+		}
+		// The scan stops at the size it opened with, so a concurrent append shows
+		// up as a fingerprint mismatch on the next listing and is picked up from
+		// `state.bytes` — never by re-reading the whole file.
+		const complete = scan.reached >= scan.size;
+		results[resultIndex] = scannedSessionInfo(filePath, scan, complete);
+		if (!complete) {
+			// Counters that never reached EOF are not a cache entry; the next pass
+			// continues from the same offset.
+			index.delete(filePath);
+			return;
+		}
+		index.set(filePath, {
+			fp: { size: scan.reached, mtimeMs: scan.mtimeMs },
+			info: scannedSessionInfo(filePath, scan, true),
+			scan: {
+				bytes: scan.state.bytes,
+				messages: scan.state.messages,
+				activityMs: scan.state.activityMs,
+				first: scan.state.first,
+				headerHash: scan.headerHash,
+			},
+		});
 	});
 
 	if (changed.length > 0 || stale.length > 0) queueIndexPersist(sessionsDir, isolated);

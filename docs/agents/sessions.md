@@ -22,6 +22,14 @@ pi's `navigateTree()` refuses while streaming or compacting: the file has one le
 ## Session files can be fully rewritten
 `parentSession` in the header is **display metadata only**, so rewriting the whole file with `writeFileSync` is safe (pi does it in migrations); cascade-reparenting children on delete relies on this.
 
+## Sidebar metadata scan (`lib/session-jsonl-scan.ts`, `lib/session-list-scanner.ts`)
+- **Compaction does not shrink the file.** `compact()` appends one `compaction` entry and bounds the model context from then on; the `.jsonl` keeps every byte. Sessions only ever grow, which is what makes a byte-offset resume correct.
+- The scan is *append-aware*: `IndexEntry.scan` stores `bytes` folded in so far (always just past a newline) plus the running `messages` / `activityMs` / `first` / `name` counters. An unchanged fingerprint is served from the index with zero reads; a grown file re-reads only `[bytes, size)`. An 83 MB transcript costs ~350 ms once and ~0.3 ms per append; `SessionManager.listAll()` needs ~530 ms for the same file.
+- **Never reintroduce a size cutoff.** A `>= N MB ⇒ header only` shortcut cannot read `session_info` (appended at the tail) or `firstMessage`, and caching that nameless row behind a fingerprint froze it: renames and generated titles never appeared, and the sidebar fell back to `id.slice(0, 12)` with a permanent `…`. A partial row must never be persisted, and `detailsPending` rows never count as reusable.
+- Resume is refused unless the file **grew**, its header line is byte-identical (`headerHash`), and the stored offset is a line boundary. Reparenting (`rewriteJsonlFirstLine()`) shifts every later byte, and a whole-file rewrite can keep the size, so both fall back to a cold scan.
+- A trailing partial line is never counted; when the append completes it, the resume starts at the last line boundary and counts it once.
+- Line type comes from the first bytes (`{"type":"message"` / `{"type":"session_info"`) — a `readline` + `JSON.parse`-per-line pass is ~3× slower for the same result. `modified` keeps `SessionManager.listAll()`'s precedence (numeric `message.timestamp`, else the entry timestamp, else the header, else mtime) so the list stays SDK-identical.
+
 ## ToolCall field normalization
 Pi stores `{type:"toolCall", id, name, arguments}`; `ToolCallContent` uses `{toolCallId, toolName, input}`. `normalizeToolCalls()` (`lib/normalize.ts`) converts in both `session-reader.ts` (file load) and `handleAgentEvent` (`hooks/useAgentSession.ts`, streaming).
 
