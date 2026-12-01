@@ -435,9 +435,9 @@ export async function listSessionsIncremental(
 		const complete = scan.reached >= scan.size;
 		results[resultIndex] = scannedSessionInfo(filePath, scan, complete);
 		if (!complete) {
-			// Counters that never reached EOF are not a cache entry; the next pass
-			// continues from the same offset.
-			index.delete(filePath);
+			// A pass that never reached EOF is not a cache entry, and the older
+			// offsets stay in place so the next pass continues forward from them
+			// instead of starting over.
 			return;
 		}
 		index.set(filePath, {
