@@ -61,19 +61,6 @@ export function unpinSession(scope: string, sessionId: string, storage: StorageL
   return next;
 }
 
-/** Pinned families keep their pin order. Everyone else keeps the incoming order. */
-export function orderByPins<T>(items: readonly T[], idOf: (item: T) => string, pins: readonly string[]): T[] {
-  const rank = new Map(pins.map((id, index) => [id, index]));
-  const pinned: T[] = [];
-  const rest: T[] = [];
-  for (const item of items) {
-    if (rank.has(idOf(item))) pinned.push(item);
-    else rest.push(item);
-  }
-  pinned.sort((a, b) => (rank.get(idOf(a)) ?? 0) - (rank.get(idOf(b)) ?? 0));
-  return [...pinned, ...rest];
-}
-
 function cleanIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((id): id is string => typeof id === "string" && id.length > 0);

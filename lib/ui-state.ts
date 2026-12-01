@@ -1,8 +1,9 @@
 /**
- * Cross-machine UI state per login: pinned sessions and unread markers.
+ * Cross-machine UI state per login: pinned sessions, unread markers, and the
+ * recency stamps the sidebar orders by.
  * Stored beside the warehouse (`.agent/pi-web/ui-state/<admin>.json`) because
  * the session root is host-local: a second machine would otherwise start blank.
- * Only these two keys exist; this is not a general key-value store.
+ * Only these four keys exist; this is not a general key-value store.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -13,11 +14,18 @@ export interface UiState {
   /** `admin::projectKey` → pinned session ids, same shape as the local map. */
   pins?: Record<string, string[]>;
   unread?: string[];
+  /** sessionId → ms epoch of the moment the person opened it. Sidebar recency. */
+  lastUsedAt?: Record<string, number>;
+  /** sessionId → ms epoch of the last run that finished. Jumps a row to the head. */
+  completedAt?: Record<string, number>;
 }
 
 const MAX_IDS = 400;
 const MAX_ID_LEN = 200;
 const MAX_SCOPES = 40;
+const MAX_TIMESTAMPS = 400;
+/** Reject junk far in the future; a clock skew of days is not a sorting signal. */
+const MAX_TIMESTAMP_SKEW_MS = 24 * 60 * 60 * 1000;
 
 export function uiStateDir(): string {
   const root = warehouseRoot();
@@ -45,11 +53,33 @@ function cleanIds(value: unknown): string[] {
   return out;
 }
 
+/** sessionId → epoch ms, bounded and sanitized so a bad client cannot grow the file. */
+function cleanTimestamps(value: unknown, now = Date.now()): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= MAX_TIMESTAMPS) break;
+    const key = rawKey.trim();
+    if (!key || key.length > MAX_ID_LEN) continue;
+    if (typeof rawValue !== "number" || !Number.isFinite(rawValue)) continue;
+    const ms = Math.trunc(rawValue);
+    if (ms <= 0 || ms > now + MAX_TIMESTAMP_SKEW_MS) continue;
+    out[key] = ms;
+    count += 1;
+  }
+  return count ? out : undefined;
+}
+
 /** Drop anything outside the whitelist so a bad client cannot grow the file. */
 export function normalizeUiState(raw: unknown): UiState {
   const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const out: UiState = {};
   if (Array.isArray(rec.unread)) out.unread = cleanIds(rec.unread);
+  const lastUsedAt = cleanTimestamps(rec.lastUsedAt);
+  if (lastUsedAt) out.lastUsedAt = lastUsedAt;
+  const completedAt = cleanTimestamps(rec.completedAt);
+  if (completedAt) out.completedAt = completedAt;
   const pinsRaw = rec.pins;
   if (pinsRaw && typeof pinsRaw === "object" && !Array.isArray(pinsRaw)) {
     const pins: Record<string, string[]> = {};

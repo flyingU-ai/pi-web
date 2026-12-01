@@ -104,7 +104,7 @@ test("includes project activity counts in accessible labels", () => {
 });
 
 test("formats session timestamps with the active locale", () => {
-  assert.match(source, /import \{ formatRelativeTime \} from "@\/lib\/i18n\/format"/);
+  assert.match(source, /import \{ formatAbsoluteTime, formatRelativeTime \} from "@\/lib\/i18n\/format"/);
   assert.match(sessionItemSource, /const \{ locale, t \} = useI18n\(\)/);
   assert.match(sessionItemSource, /formatRelativeTime\(session\.modified, locale\)/);
 });
@@ -143,7 +143,7 @@ test("does not expose disk-backed actions for transient sessions", () => {
 });
 
 test("hides subagent rows and aggregates their state into the main session row", () => {
-  assert.match(source, /const sessionFamilies = useMemo\(\(\) => listSessionFamilies\(filteredSessions\)/);
+  assert.match(source, /const orderedFamilies = useMemo\(\s*\(\) => orderSessionFamilies\(listSessionFamilies\(filteredSessions\)/);
   assert.match(source, /familySessions\.some\(\(session\) => session\.id === selectedSessionId\)/);
   assert.match(source, /familySessions\.some\(\(session\) => runningSessionIds\.has\(session\.id\)\)/);
   assert.doesNotMatch(source, /function SessionTreeItem/);

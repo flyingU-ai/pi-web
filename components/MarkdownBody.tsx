@@ -1,10 +1,11 @@
 "use client";
 
-import { createContext, useContext, useMemo, type ComponentProps, type MouseEvent } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ComponentProps, type MouseEvent } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { markdownRehypePlugins, markdownRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
+import { useI18n } from "@/hooks/useI18n";
 import { ImagePreview } from "./ImagePreview";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 
@@ -15,28 +16,147 @@ interface MarkdownBodyProps {
   className?: string;
   isStreaming?: boolean;
   cwd?: string;
+  /** Session whose transcript cites local files; authorizes an otherwise unreadable path. */
+  sessionId?: string;
   onOpenFile?: (filePath: string, page?: number) => void;
   /** Render every line ending as a line break, for text the user typed. */
   keepLineBreaks?: boolean;
+}
+
+function isDisplayablePath(filePath: string | null): string {
+  if (!filePath) return "";
+  return filePath.length > 120 ? `...${filePath.slice(-117)}` : filePath;
+}
+
+/** A figure that will not load: say which file, and let the person reach it. */
+function ImageLoadFailure({
+  filePath,
+  fallbackHref,
+  alt,
+  onOpen,
+}: {
+  filePath: string | null;
+  fallbackHref?: string;
+  alt?: string;
+  onOpen?: () => void;
+}) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const label = alt?.trim() || (filePath ? filePath.split(/[\\/]/).pop() ?? "" : "");
+  const copyTarget = filePath || fallbackHref || "";
+  const downloadHref = filePath
+    ? `/api/files/${encodeFilePathForApi(filePath)}?type=download`
+    : fallbackHref;
+  return (
+    <div className="markdown-image-failure" role="group" aria-label={t("chat.imageNotLoaded")}>
+      <div className="markdown-image-failure-head">
+        <span aria-hidden="true">🖼</span>
+        <span className="markdown-image-failure-title">
+          {label || t("chat.imageNotLoaded")}
+        </span>
+        <span className="markdown-image-failure-note">{t("chat.imageNotLoaded")}</span>
+      </div>
+      {copyTarget && <code className="markdown-image-failure-path">{isDisplayablePath(copyTarget)}</code>}
+      <div className="markdown-image-failure-actions">
+        {onOpen && (
+          <button type="button" onClick={onOpen}>{t("chat.imageOpenInViewer")}</button>
+        )}
+        {downloadHref && (
+          <a href={downloadHref} target="_blank" rel="noopener noreferrer">
+            {t("chat.imageDownload")}
+          </a>
+        )}
+        {copyTarget && (
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(copyTarget);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? t("chat.copied") : t("chat.copyPath")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function MarkdownImage({
   src,
   alt,
   cwd,
+  sessionId,
+  onOpenFile,
   ...props
-}: ComponentProps<"img"> & ExtraProps & { cwd?: string }) {
+}: ComponentProps<"img"> & ExtraProps & {
+  cwd?: string;
+  sessionId?: string;
+  onOpenFile?: (filePath: string, page?: number) => void;
+}) {
   const insideLink = useContext(MarkdownLinkContext);
   delete props.node;
   const href = typeof src === "string" ? src : undefined;
   const filePath = href ? resolveLocalFileHref(href, cwd) : null;
-  const imageSrc = filePath
-    ? `/api/files/${encodeFilePathForApi(filePath)}?type=read`
+  // The transcript names the file, so the file route may read a path outside the
+  // browser's roots (`/tmp/...`) when the session is passed along.
+  const directSrc = filePath
+    ? `/api/files/${encodeFilePathForApi(filePath)}?type=read${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`
     : href;
-  // Dynamic local paths are served directly by the file API.
-  // eslint-disable-next-line @next/next/no-img-element
-  const image = <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
-  if (!imageSrc || insideLink) return image;
+  const [attempt, setAttempt] = useState<"direct" | "snapshot" | "failed">("direct");
+  const [snapshotSrc, setSnapshotSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAttempt("direct");
+    setSnapshotSrc(null);
+  }, [directSrc]);
+
+  const handleError = () => {
+    if (attempt === "direct" && filePath && sessionId) {
+      // A scratch path is temporary and may sit outside every root: copy it once
+      // into the admin's media folder so this figure survives a cleanup.
+      setAttempt("snapshot");
+      void (async () => {
+        try {
+          const res = await fetch("/api/session-media", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ path: filePath, sessionId }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json() as { url?: unknown };
+          if (typeof data.url !== "string" || !data.url) throw new Error("no url");
+          setSnapshotSrc(data.url);
+        } catch {
+          setAttempt("failed");
+        }
+      })();
+      return;
+    }
+    setAttempt("failed");
+  };
+
+  if (attempt === "failed") {
+    const open = filePath && onOpenFile ? () => onOpenFile(filePath) : undefined;
+    return (
+      <ImageLoadFailure
+        filePath={filePath}
+        fallbackHref={filePath ? undefined : href}
+        alt={alt ?? ""}
+        onOpen={open}
+      />
+    );
+  }
+
+  const imageSrc = attempt === "snapshot" ? snapshotSrc : directSrc;
+  const image = imageSrc
+    // Dynamic local paths are served directly by the file API.
+    // eslint-disable-next-line @next/next/no-img-element
+    ? <img src={imageSrc} alt={alt ?? ""} loading="lazy" onError={handleError} {...props} />
+    : null;
+  if (!image || !imageSrc || insideLink) return image;
   return (
     <ImagePreview src={imageSrc} alt={alt ?? ""} className="markdown-image">
       {image}
@@ -44,7 +164,7 @@ function MarkdownImage({
   );
 }
 
-export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile, keepLineBreaks }: MarkdownBodyProps) {
+export function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, keepLineBreaks }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
@@ -108,7 +228,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
       );
     },
     img(props) {
-      return <MarkdownImage cwd={cwd} {...props} />;
+      return <MarkdownImage cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} {...props} />;
     },
     table({ children }) {
       return (
@@ -117,7 +237,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
         </div>
       );
     },
-  }), [cwd, isStreaming, onOpenFile]);
+  }), [cwd, isStreaming, onOpenFile, sessionId]);
 
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")}>

@@ -843,6 +843,65 @@ pre, code {
   margin: 8px 0;
   border-radius: 6px;
 }
+/* A figure whose file the browser could not fetch: keep the slot readable
+   instead of leaving a broken-image glyph with no explanation. */
+.markdown-image-failure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+.markdown-image-failure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.markdown-image-failure-title {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.markdown-image-failure-note {
+  margin-left: auto;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+.markdown-image-failure-path {
+  display: block;
+  color: var(--text-muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.markdown-image-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.markdown-image-failure-actions > button,
+.markdown-image-failure-actions > a {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.5;
+  text-decoration: none;
+  cursor: pointer;
+}
+.markdown-image-failure-actions > button:hover,
+.markdown-image-failure-actions > a:hover {
+  background: var(--bg-hover);
+}
 .markdown-body .markdown-inline-code {
   background: var(--bg-subtle);
   border-radius: 5px;

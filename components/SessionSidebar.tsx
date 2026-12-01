@@ -19,13 +19,26 @@ import { getRelativeFilePath } from "@/lib/file-paths";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import { SessionSearch } from "./SessionSearch";
 import { cycleSeat, notifyPairChange, PAIR_CHANGE_EVENT, readPair, seatOf, writePair, type SessionPair } from "@/lib/session-pair";
-import { mergePinMaps, orderByPins, pinSession, pinnedSessionIds, readPinsMap, unpinSession, writePinsMap } from "@/lib/session-pins";
+import { mergePinMaps, pinSession, pinnedSessionIds, readPinsMap, unpinSession, writePinsMap } from "@/lib/session-pins";
+import { orderSessionFamilies } from "@/lib/session-order";
 import { readRemoteUiState, writeRemoteUiState } from "@/lib/ui-state-client";
 import { messageForApiFailure } from "@/lib/admin-session-error";
 
 // Fixed row height for the session list. SessionItem renders at exactly this
 // height, so the list can be windowed (only the visible slice is mounted).
 const SESSION_LIST_ITEM_HEIGHT = 54;
+// Breathing room between the pinned group and the rest. The gap is not a row, so
+// virtualization offsets add it once, after the pinned block.
+const SESSION_GROUP_GAP = 22;
+
+/** Keep the newer stamp per session id: both machines contribute activity. */
+function mergeActivity(local: Record<string, number>, remote: Record<string, number>): Record<string, number> {
+  const out = { ...local };
+  for (const [id, stamp] of Object.entries(remote)) {
+    if (!(out[id] >= stamp)) out[id] = stamp;
+  }
+  return out;
+}
 
 function browserPinStorage(): Storage | null {
   if (typeof window === "undefined") return null;
@@ -789,6 +802,43 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const hasUnlistedRunningSession = newlyRunning.some(
       (id) => !allSessions.some((session) => session.id === id),
     );
+    // A run that ended anywhere (including the session you are looking at) moves
+    // its row to the head of its group. The unread/notification path above skips
+    // the selected session; this one must not.
+    const finished = [...previous].filter((id) => !runningSessionIds.has(id));
+    if (finished.length > 0) {
+      const finishedAt = Date.now();
+      setCompletedAt((current) => {
+        const next = { ...current };
+        for (const id of finished) {
+          if (knownSubagentIds.has(id)) continue;
+          next[id] = finishedAt;
+        }
+        return next;
+      });
+    }
+    // Freeze on start, thaw on finish: the row keeps its slot while it streams.
+    if (newlyRunning.length > 0 || finished.length > 0) {
+      const rootIdOf = (id: string): string => {
+        const row = allSessions.find((session) => session.id === id);
+        return row?.relation?.kind === "subagent" ? row.relation.parentSessionId : id;
+      };
+      const startActivity = new Map<string, number>();
+      for (const id of newlyRunning) {
+        const row = allSessions.find((session) => session.id === id);
+        const parsed = row ? Date.parse(row.modified) : Number.NaN;
+        startActivity.set(rootIdOf(id), Number.isFinite(parsed) ? parsed : Date.now());
+      }
+      const thawed = finished.map(rootIdOf);
+      setFrozenActivity((current) => {
+        const next = { ...current };
+        for (const id of thawed) delete next[id];
+        for (const [id, activity] of startActivity) {
+          if (next[id] == null) next[id] = activity;
+        }
+        return next;
+      });
+    }
     if (completedInBackground.length > 0 || hasUnlistedRunningSession) {
       loadSessions(false, false);
     }
@@ -811,6 +861,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       const next = new Set(prev);
       next.delete(selectedSessionId);
       return next;
+    });
+  }, [selectedSessionId]);
+
+  // Opening a session is "use": it moves the row to the head of its own group
+  // without waiting for the next JSONL write.
+  useEffect(() => {
+    if (!selectedSessionId) return;
+    const now = Date.now();
+    setLastUsedAt((prev) => {
+      const seen = prev[selectedSessionId];
+      if (typeof seen === "number" && now - seen < 5_000) return prev;
+      return { ...prev, [selectedSessionId]: now };
     });
   }, [selectedSessionId]);
 
@@ -1181,6 +1243,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       : null);
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => pinnedSessionIds(storageScope, browserPinStorage()));
+  // Recency stamps that make a row move without a write to its JSONL: opening a
+  // session and finishing a run. Kept in React state so ordering re-runs at once.
+  const [lastUsedAt, setLastUsedAt] = useState<Record<string, number>>({});
+  const [completedAt, setCompletedAt] = useState<Record<string, number>>({});
+  // Families whose run is in flight keep the activity they had when it started,
+  // so streaming mtime bumps cannot shuffle rows under the pointer.
+  const [frozenActivity, setFrozenActivity] = useState<Record<string, number>>({});
   const [sessionPair, setSessionPair] = useState<SessionPair | null>(null);
   // Shared per-admin copy: read once on mount / scope change, write through on
   // edit. Until that read lands the local copy is pushed, so both stay equal.
@@ -1198,6 +1267,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (remote.unread.length) {
         setUnreadSessionIds((prev) => new Set([...prev, ...remote.unread]));
       }
+      setLastUsedAt((prev) => mergeActivity(prev, remote.lastUsedAt));
+      setCompletedAt((prev) => mergeActivity(prev, remote.completedAt));
       remoteStateReadyRef.current = true;
     });
     return () => {
@@ -1212,12 +1283,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       void writeRemoteUiState({
         pins: readPinsMap(browserPinStorage()),
         unread: [...unreadSessionIds],
+        lastUsedAt,
+        completedAt,
       });
     }, 1200);
     return () => {
       if (remotePushTimerRef.current) clearTimeout(remotePushTimerRef.current);
     };
-  }, [pinnedIds, unreadSessionIds]);
+  }, [pinnedIds, unreadSessionIds, lastUsedAt, completedAt]);
   useEffect(() => {
     setPinnedIds(pinnedSessionIds(storageScope, browserPinStorage()));
     setSessionPair(readPair(storageScope, browserPinStorage()));
@@ -1227,9 +1300,20 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     window.addEventListener(PAIR_CHANGE_EVENT, refresh);
     return () => window.removeEventListener(PAIR_CHANGE_EVENT, refresh);
   }, [storageScope]);
-  const sessionFamilies = useMemo(
-    () => orderByPins(listSessionFamilies(filteredSessions), (family) => family.root.id, pinnedIds),
-    [filteredSessions, pinnedIds],
+  const orderedFamilies = useMemo(
+    () => orderSessionFamilies(listSessionFamilies(filteredSessions), {
+      pinnedIds,
+      lastUsedAt,
+      completedAt,
+      frozenActivity: new Map(Object.entries(frozenActivity)),
+    }),
+    [filteredSessions, pinnedIds, lastUsedAt, completedAt, frozenActivity],
+  );
+  const sessionFamilies = orderedFamilies.families;
+  const pinnedCount = orderedFamilies.pinnedCount;
+  const showGroupGap = pinnedCount > 0 && pinnedCount < sessionFamilies.length;
+  const rowTop = (index: number) => (
+    index * SESSION_LIST_ITEM_HEIGHT + (showGroupGap && index >= pinnedCount ? SESSION_GROUP_GAP : 0)
   );
 
   const virtualIndices = useMemo(() => getSessionListIndices(
@@ -1952,9 +2036,32 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <div
             style={{
               position: "relative",
-              height: sessionFamilies.length * SESSION_LIST_ITEM_HEIGHT,
+              height: sessionFamilies.length * SESSION_LIST_ITEM_HEIGHT + (showGroupGap ? SESSION_GROUP_GAP : 0),
             }}
           >
+            {showGroupGap && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  top: pinnedCount * SESSION_LIST_ITEM_HEIGHT,
+                  left: 10,
+                  right: 10,
+                  height: SESSION_GROUP_GAP,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  color: "var(--text-dim)",
+                  fontSize: 10,
+                  letterSpacing: "0.04em",
+                  borderTop: "1px solid var(--border)",
+                  paddingTop: 4,
+                  pointerEvents: "none",
+                }}
+              >
+                <span>{t("sidebar.unpinnedGroup")}</span>
+              </div>
+            )}
             {virtualIndices.map((index) => {
               const family = sessionFamilies[index];
               const familySessions = [family.root, ...family.subagents];
@@ -1967,14 +2074,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   key={family.root.id}
                   onFocus={() => setFocusedSessionId(family.root.id)}
                   onBlur={() => setFocusedSessionId(null)}
-                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0 }}
+                  style={{ position: "absolute", top: rowTop(index), left: 0, right: 0 }}
                 >
                   <SessionItem
                     session={displaySession}
                     isSelected={familySessions.some((session) => session.id === selectedSessionId)}
                     isRunning={familySessions.some((session) => runningSessionIds.has(session.id))}
                     isUnread={familySessions.some((session) => unreadSessionIds.has(session.id))}
-                    isPinned={pinnedIds.includes(family.root.id)}
+                    isPinned={familySessions.some((session) => pinnedIds.includes(session.id))}
                     pairSeat={seatOf(sessionPair, family.root.id)}
                     onCycleSeat={() => {
                       const next = cycleSeat(sessionPair, family.root.id);
@@ -1984,7 +2091,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                     }}
                     onTogglePin={() => {
                       const storage = browserPinStorage();
-                      const next = pinnedIds.includes(family.root.id)
+                      // A family is pinned when any member is (a fork of a pinned
+                      // session stays pinned); toggling always writes the root id.
+                      const next = familySessions.some((session) => pinnedIds.includes(session.id))
                         ? unpinSession(storageScope, family.root.id, storage)
                         : pinSession(storageScope, family.root.id, storage);
                       setPinnedIds(next);

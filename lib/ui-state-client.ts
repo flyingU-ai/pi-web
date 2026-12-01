@@ -6,9 +6,22 @@
 export interface RemoteUiState {
   pins: Record<string, string[]>;
   unread: string[];
+  /** sessionId → epoch ms of the last explicit open. */
+  lastUsedAt: Record<string, number>;
+  /** sessionId → epoch ms of the last finished run. */
+  completedAt: Record<string, number>;
 }
 
 const NO_STORE = { credentials: "same-origin" as RequestCredentials, cache: "no-store" as RequestCache };
+
+function timestampMap(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) out[key] = Math.trunc(raw);
+  }
+  return out;
+}
 
 export async function readRemoteUiState(): Promise<RemoteUiState | null> {
   try {
@@ -19,7 +32,12 @@ export async function readRemoteUiState(): Promise<RemoteUiState | null> {
     const pins = data.pins && typeof data.pins === "object" && !Array.isArray(data.pins)
       ? data.pins
       : {};
-    return { pins, unread: Array.isArray(data.unread) ? data.unread : [] };
+    return {
+      pins,
+      unread: Array.isArray(data.unread) ? data.unread : [],
+      lastUsedAt: timestampMap(data.lastUsedAt),
+      completedAt: timestampMap(data.completedAt),
+    };
   } catch {
     return null;
   }
