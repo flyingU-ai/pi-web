@@ -180,7 +180,23 @@ export function mergeSessionLists(
   const byId = new Map(supplementalSessions.map((session) => [session.id, session]));
   // A disk scan is authoritative once the JSONL exists. In particular, this
   // replaces a transient registry snapshot without briefly rendering two rows.
-  for (const session of persistedSessions) byId.set(session.id, session);
+  // A pending summary must still keep runtime name/firstMessage: the header-only
+  // row would otherwise paint an id prefix while the session is already running.
+  for (const session of persistedSessions) {
+    const runtime = byId.get(session.id);
+    if (session.detailsPending && runtime) {
+      byId.set(session.id, {
+        ...runtime,
+        ...session,
+        name: session.name ?? runtime.name,
+        firstMessage: session.firstMessage || runtime.firstMessage,
+        messageCount: session.messageCount || runtime.messageCount,
+        detailsPending: true,
+      });
+    } else {
+      byId.set(session.id, session);
+    }
+  }
   return [...byId.values()].sort((a, b) => b.modified.localeCompare(a.modified));
 }
 

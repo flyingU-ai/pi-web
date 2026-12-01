@@ -17,7 +17,8 @@ import {
   createProjectCommandBashOperations,
   preferUserBashExtension,
 } from "./project-command-env";
-import { interruptBashForSteer } from "./bash-steer-interrupt";
+import { interruptSteer, wrapToolsForSteerInPlace } from "./bash-steer-interrupt";
+import { envThinkingLevel } from "./thinking-level-env";
 import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionComplete } from "./web-push";
@@ -490,6 +491,7 @@ export class AgentSessionWrapper {
         this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
       }
       this.extensionsBound = true;
+      this.wrapActiveToolsForSteer();
       console.log(`[pi-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
     })().catch((err) => {
       this.extensionBindingError = err;
@@ -544,6 +546,14 @@ export class AgentSessionWrapper {
   /** Apply a coding tool selection; `carry` defaults to the tools active now. */
   setActiveToolSelection(toolNames: string[], carry: readonly string[] = this.inner.getActiveToolNames()): void {
     this.inner.setActiveToolsByName(resolveActiveToolNames(this.inner, toolNames, carry));
+    this.wrapActiveToolsForSteer();
+  }
+
+  /** Steer aborts the in-flight tool of this session only, then injects before the next model call. */
+  private wrapActiveToolsForSteer(): void {
+    const tools = this.inner.agent?.state?.tools;
+    if (!Array.isArray(tools)) return;
+    wrapToolsForSteerInPlace(this.sessionId, tools);
   }
 
   /**
@@ -752,7 +762,7 @@ export class AgentSessionWrapper {
               // The intent is already queued. Stop this shell so the model sees it
               // before the next call, instead of waiting for the command to finish.
               this.inner.abortBash();
-              interruptBashForSteer();
+              interruptSteer(this.sessionId);
             }
             return null;
           }
@@ -862,7 +872,9 @@ export class AgentSessionWrapper {
           await preflight;
           if (streamingBehavior === "steer") {
             if (this.inner.isBashRunning) this.inner.abortBash();
-            interruptBashForSteer();
+            // Steer interrupts the current tool of this session only. Stop uses
+            // abort() and must not drain this map — the two are not the same.
+            interruptSteer(this.sessionId);
           }
           return null;
         } finally {
@@ -2501,12 +2513,13 @@ export async function startRpcSession(
     const restoredModel = savedModel
       ? services.modelRuntime.getModel(savedModel.provider, savedModel.modelId)
       : undefined;
+    const resolvedThinking = thinkingLevel ?? envThinkingLevel();
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultProvider && defaultModelId
           ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
           : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
       });
     const startupModel = restoredModel && services.modelRuntime.hasConfiguredAuth(restoredModel.provider)
       ? restoredModel

@@ -22,6 +22,11 @@ test("pauses only for a visible notice", () => {
   );
 });
 
+test("steer stays available while bash-only is running", () => {
+  assert.match(source, /onSteer=\{sessionBusy \? handleSteer : undefined\}/);
+  assert.match(source, /onFollowUp=\{sessionBusy \? handleFollowUp : undefined\}/);
+});
+
 test("lets keyboard users pause and scroll long notices", () => {
   assert.match(source, /onFocus=\{\(\) => onPauseChange\?\.\(notice\.id\)\}/);
   assert.match(source, /onBlur=\{\(event\) => \{\s*if \(!event\.currentTarget\.matches\(":hover"\)\) onPauseChange\?\.\(null\)/);

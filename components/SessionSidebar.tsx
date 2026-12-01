@@ -23,6 +23,7 @@ import { mergePinMaps, pinSession, pinnedSessionIds, readPinsMap, unpinSession, 
 import { orderSessionFamilies } from "@/lib/session-order";
 import { readRemoteUiState, writeRemoteUiState } from "@/lib/ui-state-client";
 import { messageForApiFailure } from "@/lib/admin-session-error";
+import { mergeSessionCatalog } from "./session-catalog-helpers";
 
 // Fixed row height for the session list. SessionItem renders at exactly this
 // height, so the list can be windowed (only the visible slice is mounted).
@@ -580,7 +581,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       };
       if (loadId !== sessionLoadIdRef.current) return;
       sessionListVersionRef.current = data.sessionListVersion;
-      setAllSessions(data.sessions);
+      setAllSessions((current) => mergeSessionCatalog(current, data.sessions));
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
       if (!runningPollAuthoritativeRef.current) {
@@ -627,7 +628,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         }, SESSION_DETAILS_HYDRATION_DELAY_MS);
       });
     } else {
-      void loadSessions(false, false, true);
+      // Rename / generate-title / new-session bump refreshKey. A summary of
+      // every growing jsonl would blank sibling names; a full listing is still
+      // incremental per file and only hydrates the ones that actually changed.
+      void loadSessions(false, true);
     }
 
     return () => {
@@ -2093,7 +2097,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       setPinnedIds(next);
                     }}
                     onClick={() => handleSelectSessionFromList(family.root)}
-                    onRenamed={() => { void loadSessions(false, false, true); }}
+                    onRenamed={() => { void loadSessions(false, true); }}
                     onDeleted={(id) => {
                       setAllSessions((current) => current.filter((row) => (
                         row.id !== id

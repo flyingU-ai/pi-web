@@ -146,6 +146,29 @@ function deferredSessionInfo(
 }
 
 /**
+ * A summary of a file that grew must not blank a name/firstMessage the index
+ * already learned. Generate-title and live appends change size/mtime of every
+ * running jsonl; overlaying the cache keeps sibling rows stable until a later
+ * full listing hydrates the one file that actually changed.
+ */
+function deferredSessionInfoKeepingCache(
+	filePath: string,
+	fingerprint: Fingerprint,
+	cached: IndexEntry | undefined,
+): ScannedSessionInfo | null {
+	const summary = deferredSessionInfo(filePath, fingerprint);
+	if (!summary) return cached?.info ?? null;
+	if (!cached) return summary;
+	return {
+		...summary,
+		name: summary.name ?? cached.info.name,
+		firstMessage: summary.firstMessage || cached.info.firstMessage,
+		messageCount: summary.messageCount || cached.info.messageCount,
+		detailsPending: true,
+	};
+}
+
+/**
  * Fold a jsonl scan into the row shape the sidebar renders, with the SDK's
  * `buildSessionInfo()` precedence for `modified`.
  */
@@ -410,7 +433,7 @@ export async function listSessionsIncremental(
 			// details, so a first paint does not wait on parsing every file.
 			// Summary rows are never written to the index — a partial row cached
 			// by fingerprint outlives the file change that should refresh it.
-			const summary = reusable ? cached.info : deferredSessionInfo(filePath, fp);
+			const summary = reusable ? cached.info : deferredSessionInfoKeepingCache(filePath, fp, cached);
 			if (summary) results[resultIndex] = summary;
 			else index.delete(filePath);
 			continue;

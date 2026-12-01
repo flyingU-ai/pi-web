@@ -3,7 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { mergeCatalogRow } = await jiti.import("./session-catalog-helpers.ts");
+const { mergeCatalogRow, mergeSessionCatalog } = await jiti.import("./session-catalog-helpers.ts");
 
 function row(overrides = {}) {
   return {
@@ -43,6 +43,34 @@ test("a locally applied title survives until the catalogue carries it", () => {
   assert.equal(merged.name, "auto-generated title");
   // ...and the catalogue wins once it does carry one.
   assert.equal(mergeCatalogRow(named, row({ name: "renamed on disk" })).name, "renamed on disk");
+});
+
+test("a pending catalogue row does not wipe a known title or first message", () => {
+  const current = row({ name: "kept title", firstMessage: "kept first", messageCount: 4 });
+  const pending = row({ detailsPending: true, firstMessage: "", messageCount: 0 });
+  const merged = mergeCatalogRow(current, pending);
+  assert.equal(merged.name, "kept title");
+  assert.equal(merged.firstMessage, "kept first");
+  assert.equal(merged.messageCount, 4);
+  assert.equal(merged.detailsPending, true);
+});
+
+test("mergeSessionCatalog only overlays matching ids", () => {
+  const current = [
+    row({ id: "a", name: "A", firstMessage: "alpha" }),
+    row({ id: "b", name: "B", firstMessage: "beta" }),
+  ];
+  const incoming = [
+    row({ id: "a", detailsPending: true, firstMessage: "", messageCount: 0 }),
+    row({ id: "c", firstMessage: "fresh" }),
+  ];
+  const merged = mergeSessionCatalog(current, incoming);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, "a");
+  assert.equal(merged[0].name, "A");
+  assert.equal(merged[0].firstMessage, "alpha");
+  assert.equal(merged[1].id, "c");
+  assert.equal(merged[1].firstMessage, "fresh");
 });
 
 test("values the catalogue does carry always win", () => {

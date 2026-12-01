@@ -11,6 +11,19 @@ import type { SessionInfo } from "@/lib/types";
  * title still survive until the next listing carries them.
  */
 export function mergeCatalogRow(current: SessionInfo, refreshed: SessionInfo): SessionInfo {
+  if (refreshed.detailsPending) {
+    return {
+      ...current,
+      ...refreshed,
+      name: refreshed.name ?? current.name,
+      firstMessage: refreshed.firstMessage || current.firstMessage,
+      messageCount: refreshed.messageCount || current.messageCount,
+      detailsPending: true,
+      relation: refreshed.relation,
+      branch: refreshed.branch,
+      isWorktree: refreshed.isWorktree,
+    };
+  }
   return {
     ...current,
     ...refreshed,
@@ -19,4 +32,13 @@ export function mergeCatalogRow(current: SessionInfo, refreshed: SessionInfo): S
     branch: refreshed.branch,
     isWorktree: refreshed.isWorktree,
   };
+}
+
+/** Overlay a catalogue listing onto the rows already on screen. */
+export function mergeSessionCatalog(current: SessionInfo[], incoming: SessionInfo[]): SessionInfo[] {
+  const previous = new Map(current.map((session) => [session.id, session]));
+  return incoming.map((row) => {
+    const was = previous.get(row.id);
+    return was ? mergeCatalogRow(was, row) : row;
+  });
 }

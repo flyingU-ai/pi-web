@@ -135,6 +135,9 @@ test("lifecycle refreshes bypass the cache while cross-window polling reuses it"
   assert.match(source, /data\.sessionListVersion !== sessionListVersionRef\.current[\s\S]*?await loadSessions\(\)/);
   assert.doesNotMatch(source, /sessionRefreshDone|sessionRefreshTimerRef|title=\{t\("sidebar\.refresh"\)\}/);
   assert.match(source, /loadSessions\(false, true\);[\s\S]*?onBackgroundTaskDone/);
+  // Rename / generate-title must not re-summary every growing file.
+  assert.match(source, /setAllSessions\(\(current\) => mergeSessionCatalog\(current, data\.sessions\)\)/);
+  assert.match(source, /onRenamed=\{\(\) => \{ void loadSessions\(false, true\); \}\}/);
 });
 
 test("does not expose disk-backed actions for transient sessions", () => {

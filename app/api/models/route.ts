@@ -15,6 +15,7 @@ import { rememberProviderModels, withDeferredProviderModels } from "@/lib/deferr
 import { enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog } from "@/lib/admin-enabled-models";
 import { createAdminModelRuntime } from "@/lib/model-runtime";
 import { resolveCurrentAdminAsync } from "@/lib/web-admin-scope";
+import { envThinkingLevel } from "@/lib/thinking-level-env";
 
 export const dynamic = "force-dynamic";
 
@@ -88,6 +89,7 @@ async function loadModels(cwd: string, admin: string): Promise<ModelsData> {
     ?? (initial.model
       ? settings.getModelThinkingLevel(initial.model.provider, initial.model.id)
       : undefined)
+    ?? envThinkingLevel()
     ?? settings.getDefaultThinkingLevel()
     ?? null;
 
