@@ -419,6 +419,10 @@ export async function listSessionsIncremental(
 	}
 
 	await runPool(changed, async ({ filePath, resultIndex, resume }) => {
+		// The scan itself is synchronous I/O (bounded chunks plus a per-line
+		// parse), so yield first: one file's ~0.4 s worst case must not starve
+		// the event loop that is also serving this list request's siblings.
+		await new Promise((resolve) => setImmediate(resolve));
 		let scan: JsonlScan | null = null;
 		try {
 			scan = scanSessionJsonl(filePath, resume);
