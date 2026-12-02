@@ -409,7 +409,7 @@ export const enLocale: LocalePlugin = {
     "files.codeHomeHint": "Upload or +d in this host's home (session-private). Do not share extra mounts.",
     "files.codeBlockedByRealDir": "A real DatePool/code directory is blocking the virtual code/ mount. Rename that folder.",
     "files.dataZone": "data",
-    "files.dataZoneHint": "DATA tree = disk warehouses; annotation cards = registered tasks. Search the catalog by name if a folder is missing.",
+    "files.dataZoneHint": "DATA tree = disk warehouses (pool root lists all); annotation cards = registered tasks. Image/cache folders are paged — search there.",
     "files.dataWarehouseHint": "Disk warehouse {slug} is not an annotation card. Create a task if it has no card.",
     "files.dataPoolLive": "Live",
     "files.dataPoolAttach": "New pool",

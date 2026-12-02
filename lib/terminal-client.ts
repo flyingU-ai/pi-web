@@ -1,11 +1,35 @@
+export function terminalFailureMessage(status: number, raw: string): string {
+  const text = String(raw || "").trim();
+  if (!text) {
+    return `Terminal request failed (HTTP ${status}): server returned an empty or invalid JSON response. Check the pi-web server log.`;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const error = (parsed as { error?: unknown }).error;
+      if (typeof error === "string" && error.trim()) return error;
+    }
+  } catch {
+    /* fall through to a short snippet */
+  }
+  const snippet = text.replace(/\s+/g, " ").slice(0, 200);
+  return `Terminal request failed (HTTP ${status}): ${snippet}`;
+}
+
 export async function terminalRequest(path: string, options?: RequestInit): Promise<{ id?: string; cwd?: string }> {
   const response = await fetch(path, { ...options, signal: AbortSignal.timeout(15_000) });
-  const data = await response.json().catch(() => {
-    throw new Error(`Terminal request failed (HTTP ${response.status}): server returned an empty or invalid JSON response. Check the pi-web server log.`);
-  });
-  if (!data || typeof data !== "object") throw new Error(`Terminal request failed (HTTP ${response.status}): invalid JSON response. Check the pi-web server log.`);
-  if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
-  return data;
+  const raw = await response.text();
+  let data: unknown;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    throw new Error(terminalFailureMessage(response.status, raw));
+  }
+  if (!data || typeof data !== "object") {
+    throw new Error(`Terminal request failed (HTTP ${response.status}): invalid JSON response. Check the pi-web server log.`);
+  }
+  if (!response.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${response.status}`);
+  return data as { id?: string; cwd?: string };
 }
 
 export function createTerminalWriter(id: string, onError: (error: Error) => void) {

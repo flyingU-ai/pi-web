@@ -21,7 +21,12 @@ import {
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isHiddenOutsideGit, readFileTreeListing } from "@/lib/file-tree-visibility";
-import { isDatePoolRoot, isPoolHeavyDir } from "@/lib/web-bash-guard";
+import {
+  isDatePoolRoot,
+  isPoolHeavyDir,
+  POOL_ROOT_LIST_CAP,
+  selectListedDirents,
+} from "@/lib/web-bash-guard";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { normalizeThumbWidth, renderThumbnail } from "@/lib/image-thumb";
@@ -789,16 +794,23 @@ export async function GET(
       dirents = dirents.filter((d) => d.name.toLowerCase().includes(listQuery));
     }
     const matchedCount = dirents.length;
-    let truncated = false;
-    if (isPoolHeavyDir(filePath) && dirents.length > 80) {
-      truncated = true;
-      const keep = dirents.filter((d) => d.name.startsWith("pool_distribution"));
-      const rest = dirents.filter((d) => !d.name.startsWith("pool_distribution")).slice(0, 80);
-      dirents = [...keep, ...rest];
-    }
+    const poolRoot = isDatePoolRoot(filePath);
+    const heavy = isPoolHeavyDir(filePath);
+    const preferNames = poolRoot && matchedCount > POOL_ROOT_LIST_CAP
+      ? dirents.filter((d) => {
+        try {
+          return fs.existsSync(path.join(filePath, d.name, "workspace.yaml"));
+        } catch {
+          return false;
+        }
+      }).map((d) => d.name)
+      : undefined;
+    const paged = selectListedDirents(dirents, { heavy, poolRoot, preferNames });
+    dirents = paged.dirents;
+    const truncated = paged.truncated;
     const names = dirents.map((d) => d.name);
-    // One git check-ignore for the whole listing. DatePool root skips git.
-    const listing = isPoolHeavyDir(filePath)
+    // One git check-ignore for the whole listing. DatePool root and image seas skip git.
+    const listing = poolRoot || heavy
       ? { isVisible: (name: string) => !isHiddenOutsideGit(name), ignoredListed: new Set<string>() }
       : await readFileTreeListing(filePath, names);
     const entries = dirents

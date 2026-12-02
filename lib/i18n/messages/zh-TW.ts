@@ -409,7 +409,7 @@ export const zhTWLocale: LocalePlugin = {
     "files.codeHomeHint": "上傳或 +d 到本機 home（session-private）。不要共享 extra mount。",
     "files.codeBlockedByRealDir": "DatePool 裡已有真實目錄 code/，虛擬 code/ 被擋住。請將該目錄改名。",
     "files.dataZone": "data",
-    "files.dataZoneHint": "DATA 樹=磁碟倉；標註卡片=已登記任務。搜不到倉名時去資料標註按名稱查全庫。",
+    "files.dataZoneHint": "DATA 樹=磁碟倉（倉根全量列出）；標註卡片=已登記任務。切圖/cache 才分頁搜尋。",
     "files.dataWarehouseHint": "磁碟倉 {slug} · 不等於標註卡片。未建卡請去資料標註新建。",
     "files.dataPoolLive": "目前",
     "files.dataPoolAttach": "新池",

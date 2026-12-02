@@ -409,7 +409,7 @@ export const zhCNLocale: LocalePlugin = {
     "files.codeHomeHint": "上传或 +d 到本机 home（session-private）。不要共享 extra mount。",
     "files.codeBlockedByRealDir": "DatePool 里已有真目录 code/，虚拟 code/ 被挡住。请改名该目录。",
     "files.dataZone": "data",
-    "files.dataZoneHint": "DATA 树=磁盘仓；标注卡片=已登记任务。搜不到仓名时去数据标注按名称查全库。",
+    "files.dataZoneHint": "DATA 树=磁盘仓（仓根全量列出）；标注卡片=已登记任务。切图/cache 才分页搜索。",
     "files.dataWarehouseHint": "磁盘仓 {slug} · 不等于标注卡片。未建卡请去数据标注新建。",
     "files.dataPoolLive": "当前",
     "files.dataPoolAttach": "新池",

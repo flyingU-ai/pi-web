@@ -41,11 +41,14 @@ export function isUnderPool(absPath: string): boolean {
   return /AgentSMarkDatePoolv2(?:\/|$)/i.test(p) || /\/DatePool(?:\/|$)/i.test(p);
 }
 
-/** $池/cache, DatePool root, and image seas: list one page, never dump 5万切图. */
+/** Image seas only: one page, never dump 5万切图. Warehouse names at DatePool root are not heavy. */
+export const HEAVY_DIR_LIST_PAGE = 80;
+/** Safety cap if a DatePool ever grows into thousands of names. Prefer workspace.yaml then. */
+export const POOL_ROOT_LIST_CAP = 10_000;
+
 export function isPoolHeavyDir(absPath: string): boolean {
   const p = String(absPath || "").replace(/\/+$/, "");
   if (!p) return false;
-  if (isDatePoolRoot(p)) return true;
   const base = p.split("/").pop() || "";
   if (base === "_crops" || base === "jpegimages" || base === "JPEGImages") return true;
   if (base === "cache") {
@@ -53,6 +56,24 @@ export function isPoolHeavyDir(absPath: string): boolean {
     if (isDatePoolRoot(parent) || isUnderPool(parent)) return true;
   }
   return false;
+}
+
+export function selectListedDirents<T extends { name: string }>(
+  dirents: T[],
+  opts: { heavy?: boolean; poolRoot?: boolean; preferNames?: Iterable<string> } = {},
+): { dirents: T[]; truncated: boolean } {
+  if (opts.heavy && dirents.length > HEAVY_DIR_LIST_PAGE) {
+    const keep = dirents.filter((d) => d.name.startsWith("pool_distribution"));
+    const rest = dirents.filter((d) => !d.name.startsWith("pool_distribution")).slice(0, HEAVY_DIR_LIST_PAGE);
+    return { dirents: [...keep, ...rest], truncated: true };
+  }
+  if (opts.poolRoot && dirents.length > POOL_ROOT_LIST_CAP) {
+    const prefer = new Set(opts.preferNames || []);
+    const rank = (name: string) => (name.startsWith("pool_distribution") || prefer.has(name) ? 0 : 1);
+    const ordered = [...dirents].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+    return { dirents: ordered.slice(0, POOL_ROOT_LIST_CAP), truncated: true };
+  }
+  return { dirents, truncated: false };
 }
 
 /** Streaming find/fd/rglob is not progress for an optional idle fuse. Not a deny. */

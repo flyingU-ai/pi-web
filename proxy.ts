@@ -123,10 +123,14 @@ function untrusted(request: NextRequest, api: boolean): NextResponse {
   });
 }
 
-function leafMismatch(): NextResponse {
-  return new NextResponse("管理员身份不一致", {
+function leafMismatch(api: boolean): NextResponse {
+  const error = "管理员身份不一致";
+  if (api) {
+    return NextResponse.json({ error }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+  return new NextResponse(error, {
     status: 403,
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" },
   });
 }
 
@@ -145,7 +149,7 @@ function withVerifiedLeaf(request: NextRequest, response: NextResponse): NextRes
 
   if (ticket) {
     if (!leaf) return unauthorized();
-    if ((header && header !== leaf) || (queryAdmin && queryAdmin !== leaf)) return leafMismatch();
+    if ((header && header !== leaf) || (queryAdmin && queryAdmin !== leaf)) return leafMismatch(isApiRequest);
     if (!isApiRequest) {
       const clean = request.nextUrl.clone();
       clean.searchParams.delete("ticket");
@@ -158,8 +162,8 @@ function withVerifiedLeaf(request: NextRequest, response: NextResponse): NextRes
     return response;
   }
 
-  if (header && header !== cookie) return leafMismatch();
-  if (queryAdmin && queryAdmin !== cookie) return leafMismatch();
+  if (header && header !== cookie) return leafMismatch(isApiRequest);
+  if (queryAdmin && queryAdmin !== cookie) return leafMismatch(isApiRequest);
   if (!cookie) return unauthorized();
   return response;
 }

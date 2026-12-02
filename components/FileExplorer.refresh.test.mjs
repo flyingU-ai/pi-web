@@ -29,7 +29,8 @@ test("a tool end reloads only the selected directory", () => {
 test("truncated folders expose a local filter instead of expanding the image sea", () => {
   assert.match(explorer, /files\.folderFilter/);
   assert.match(explorer, /truncatedHint/);
-  assert.match(route, /isPoolHeavyDir\(filePath\) && dirents\.length > 80/);
+  assert.match(route, /selectListedDirents\(/);
+  assert.match(route, /poolRoot \|\| heavy/);
 });
 
 test("the usage card is not mounted in the sidebar", () => {
