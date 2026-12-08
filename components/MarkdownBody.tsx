@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState, type ComponentProps, type MouseEvent } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import { indexInlineFileMentions, inlineCodeFilePath, parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
@@ -185,9 +185,11 @@ function MarkdownImage({
 export function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, keepLineBreaks }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
   const fileMentions = useMemo(
-    () => indexInlineFileMentions(normalizedMarkdown, cwd),
-    [normalizedMarkdown, cwd],
+    () => (isStreaming ? new Map<string, string>() : indexInlineFileMentions(normalizedMarkdown, cwd)),
+    [cwd, isStreaming, normalizedMarkdown],
   );
+  const fileMentionsRef = useRef(fileMentions);
+  fileMentionsRef.current = fileMentions;
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
     code({ className, children, ...props }) {
@@ -208,7 +210,9 @@ export function MarkdownBody({ children, className, isStreaming, cwd, sessionId,
         return <CodeBlock code={raw.replace(/\n$/, "")} lang={lang} isStreaming={isStreaming} />;
       }
       delete props.node;
-      const filePath = !insideLink && onOpenFile ? inlineCodeFilePath(raw, cwd, fileMentions) : null;
+      const filePath = !isStreaming && !insideLink && onOpenFile
+        ? inlineCodeFilePath(raw, cwd, fileMentionsRef.current)
+        : null;
       if (filePath && onOpenFile) {
         return (
           <button
@@ -274,7 +278,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, sessionId,
         </div>
       );
     },
-  }), [cwd, fileMentions, isStreaming, onOpenFile, sessionId]);
+  }), [cwd, isStreaming, onOpenFile, sessionId]);
 
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")}>
