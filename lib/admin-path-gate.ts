@@ -13,9 +13,10 @@ import {
   isForeignAdminCodePath,
   legacyCodeHomesRoot,
   loadAdminExtraMounts,
+  mapExposedCodePath,
 } from "./admin-workspaces";
 import { extraDataPoolRoots, isReadonlyDataPoolPath, READONLY_DATA_POOL_REASON } from "./data-pools";
-import { isForeignTermWorkspace, rewriteVirtualCodeText } from "./dual-roots";
+import { isForeignTermWorkspace, rewriteVirtualCodeText, termWorkspacesRoot } from "./dual-roots";
 import { sanitizeWebAdmin, warehouseRoot } from "./web-admin-scope";
 
 const HYF_ROOT = "/home/aoi/hyf";
@@ -31,14 +32,36 @@ function warehouseOf(env: NodeJS.ProcessEnv): string {
   return warehouseRoot();
 }
 
-/** Map `$池/code/...` onto this login's zone without creating directories. */
+const CODE_ALIASES = ["data/.agent/code", ".agent/code", "code"] as const;
+
+/** Relative `code/…`, `.agent/code/…`, and `data/.agent/code/…` become `$池` paths. */
+export function absolutizeCodeAlias(
+  raw: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (!raw || isAbsolute(raw)) return raw;
+  const warehouse = warehouseOf(env);
+  if (!warehouse) return raw;
+  const norm = raw.replace(/^\.\//, "");
+  for (const alias of CODE_ALIASES) {
+    if (norm === alias || norm.startsWith(`${alias}/`)) {
+      const tail = norm.startsWith("data/") ? norm.slice("data/".length) : norm;
+      return join(warehouse, tail);
+    }
+  }
+  return raw;
+}
+
+/** Map `$池/code/...` and `$池/.agent/code/...` onto this login's zone. No mkdir. */
 export function lexicalAdminCodePath(
   target: string,
   admin: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const warehouse = warehouseOf(env);
   const abs = resolve(target);
+  const exposed = mapExposedCodePath(abs, admin, env);
+  if (exposed) return exposed;
+  const warehouse = warehouseOf(env);
   if (!warehouse) return abs;
   const prefix = resolve(join(warehouse, "code"));
   const zone = adminCodeZone(admin, env);
@@ -81,6 +104,12 @@ function privatePathBlock(target: string, admin: string, env: NodeJS.ProcessEnv)
   if (base === "provider-runtime-secrets.json" || base === ".ticket-secret") return PRIVATE;
   const root = sessionsRoot(env);
   if (!root || !underTree(abs, root)) return null;
+  // Code zones and bash cwd sit next to jsonl leaves under the same host root.
+  // Cross-login cuts belong to isForeignAdminCodePath / isForeignTermWorkspace.
+  const zones = codeZonesRoot(env);
+  if (zones && underTree(abs, zones)) return null;
+  const term = termWorkspacesRoot(env);
+  if (term && underTree(abs, term)) return null;
   if (!admin || isBlockedAdminLeaf(admin)) return PRIVATE;
   const mine = resolve(join(root, admin));
   if (underTree(abs, mine)) return null;
@@ -100,7 +129,7 @@ export function adminPathBlockReason(
   if (isAbsolute(raw)) {
     const blocked = privatePathBlock(abs, name, env);
     if (blocked) return blocked;
-    if (isForeignAdminCodePath(abs, name, env) || isForeignTermWorkspace(abs, name)) return FOREIGN;
+    if (isForeignAdminCodePath(abs, name, env) || isForeignTermWorkspace(abs, name, env)) return FOREIGN;
     if (action === "write" && isReadonlyDataPoolPath(abs, env)) return READONLY_DATA_POOL_REASON;
     if (action === "write" && unregisteredHyfWrite(abs, name, env)) return HYF_WRITE;
   }
@@ -125,7 +154,11 @@ function scanPrefix(text: string, prefix: string): string[] {
 export function sensitiveCommandPaths(command: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const prefixes = [HYF_ROOT, sessionsRoot(env), codeZonesRoot(env), legacyCodeHomesRoot(env)];
   const warehouse = warehouseOf(env);
-  if (warehouse) prefixes.push(join(warehouse, "code"));
+  if (warehouse) {
+    prefixes.push(join(warehouse, "code"));
+    prefixes.push(join(warehouse, ".agent", "code"));
+  }
+  prefixes.push("data/.agent/code", ".agent/code");
   for (const poolRoot of extraDataPoolRoots(env)) prefixes.push(poolRoot);
   for (const mounts of Object.values(loadAdminExtraMounts(env))) {
     for (const mount of mounts) prefixes.push(mount.path);
@@ -171,20 +204,20 @@ export function bashCommandBlockReason(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const name = sanitizeWebAdmin(admin);
-  const rewritten = rewriteVirtualCodeText(command, name);
+  const rewritten = rewriteVirtualCodeText(command, name, env);
   if (rewritten.includes("provider-runtime-secrets.json")) return PRIVATE;
   for (const raw of sensitiveCommandPaths(rewritten, env)) {
-    const abs = lexicalAdminCodePath(raw, name, env);
+    const abs = lexicalAdminCodePath(absolutizeCodeAlias(raw, env), name, env);
     const blocked = privatePathBlock(resolve(raw), name, env) || privatePathBlock(abs, name, env);
     if (blocked) return blocked;
-    if (isForeignAdminCodePath(abs, name, env) || isForeignTermWorkspace(abs, name)) return FOREIGN;
+    if (isForeignAdminCodePath(abs, name, env) || isForeignTermWorkspace(abs, name, env)) return FOREIGN;
     if (isWriteDestination(rewritten, raw) && isReadonlyDataPoolPath(resolve(raw), env)) return READONLY_DATA_POOL_REASON;
     if (isWriteDestination(rewritten, raw) && unregisteredHyfWrite(resolve(raw), name, env)) return HYF_WRITE;
   }
   return null;
 }
 
-type ToolInput = { command?: string; path?: string };
+type ToolInput = { command?: string; path?: string; file_path?: string };
 
 export function gateToolInput(
   toolName: string,
@@ -194,7 +227,7 @@ export function gateToolInput(
 ): string | null {
   const name = sanitizeWebAdmin(admin);
   if (toolName === "bash" || toolName === "powershell") {
-    const command = rewriteVirtualCodeText(String(input.command || ""), name);
+    const command = rewriteVirtualCodeText(String(input.command || ""), name, env);
     input.command = command;
     return bashCommandBlockReason(command, name, env);
   }
@@ -202,13 +235,17 @@ export function gateToolInput(
   if (!write && toolName !== "read" && toolName !== "ls" && toolName !== "grep" && toolName !== "find") {
     return null;
   }
-  const raw = String(input.path || "");
-  if (raw && isAbsolute(raw)) {
-    const mapped = lexicalAdminCodePath(raw, name, env);
-    if (mapped !== resolve(raw)) input.path = mapped;
-    return adminPathBlockReason(input.path || raw, name, write ? "write" : "read", env);
+  const hadFile = typeof input.file_path === "string";
+  const raw = String(input.path || input.file_path || "");
+  const absolute = absolutizeCodeAlias(raw, env);
+  const mapped = absolute && (isAbsolute(absolute) || absolute !== raw)
+    ? lexicalAdminCodePath(absolute, name, env)
+    : raw;
+  if (mapped && mapped !== raw) {
+    input.path = mapped;
+    if (hadFile) input.file_path = mapped;
   }
-  return adminPathBlockReason(raw, name, write ? "write" : "read", env);
+  return adminPathBlockReason(input.path || raw, name, write ? "write" : "read", env);
 }
 
 export const ADMIN_PATH_GATE_EXTENSION = "pi-web-admin-path-gate";

@@ -304,6 +304,33 @@ function underTree(target: string, root: string): boolean {
   return abs === base || abs.startsWith(base + sep);
 }
 
+/**
+ * `$池/.agent/code` is the zones root (every login). Virtual `home` and this
+ * login's own leaf belong to the caller. Another login's leaf does not.
+ * Returns null when `target` is not under that exposed root.
+ */
+export function mapExposedCodePath(
+  target: string,
+  admin: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const warehouse = warehouseFromEnv(env);
+  const name = sanitizeWebAdmin(admin);
+  const zone = adminCodeZone(admin, env);
+  if (!warehouse || !name || !zone) return null;
+  const exposed = resolve(join(warehouse, ".agent", "code"));
+  const abs = resolve(String(target || ""));
+  if (abs !== exposed && !abs.startsWith(exposed + sep)) return null;
+  const rest = abs === exposed ? "" : abs.slice(exposed.length + 1);
+  if (!rest) return zone;
+  const head = rest.split(sep)[0];
+  const tail = rest.length === head.length ? "" : rest.slice(head.length + 1);
+  if (head === name) return tail ? join(zone, tail) : zone;
+  if (head === CODE_ZONE_HOME) return join(zone, rest);
+  if (extraMountsFor(name, env).some((mount) => mount.name === head)) return join(zone, rest);
+  return null;
+}
+
 export function isForeignAdminCodePath(
   target: string,
   admin: string,
@@ -311,6 +338,15 @@ export function isForeignAdminCodePath(
 ): boolean {
   const abs = resolve(String(target || ""));
   const name = sanitizeWebAdmin(admin);
+  const warehouse = warehouseFromEnv(env);
+  if (warehouse) {
+    const exposed = resolve(join(warehouse, ".agent", "code"));
+    if (abs === exposed || abs.startsWith(exposed + sep)) {
+      const mapped = mapExposedCodePath(abs, name, env);
+      if (mapped) return false;
+      return true;
+    }
+  }
   for (const parent of [codeZonesRoot(env), legacyCodeHomesRoot(env)]) {
     if (!parent) continue;
     const base = resolve(parent);

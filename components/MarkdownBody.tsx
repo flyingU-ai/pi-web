@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState, type ComponentProps, type MouseEvent } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { indexInlineFileMentions, inlineCodeFilePath, parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { markdownRehypePlugins, markdownRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { useI18n } from "@/hooks/useI18n";
@@ -184,9 +184,14 @@ function MarkdownImage({
 
 export function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, keepLineBreaks }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
+  const fileMentions = useMemo(
+    () => indexInlineFileMentions(normalizedMarkdown, cwd),
+    [normalizedMarkdown, cwd],
+  );
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
     code({ className, children, ...props }) {
+      const insideLink = useContext(MarkdownLinkContext);
       const lang = className?.replace("language-", "").toLowerCase() ?? "";
       const raw = String(children);
       const isBlock = className?.includes("language-") || raw.includes("\n");
@@ -201,6 +206,20 @@ export function MarkdownBody({ children, className, isStreaming, cwd, sessionId,
           );
         }
         return <CodeBlock code={raw.replace(/\n$/, "")} lang={lang} isStreaming={isStreaming} />;
+      }
+      delete props.node;
+      const filePath = !insideLink && onOpenFile ? inlineCodeFilePath(raw, cwd, fileMentions) : null;
+      if (filePath && onOpenFile) {
+        return (
+          <button
+            type="button"
+            className="markdown-inline-code markdown-inline-file"
+            title={filePath}
+            onClick={() => onOpenFile(filePath)}
+          >
+            {children}
+          </button>
+        );
       }
       return (
         <code
@@ -255,7 +274,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, sessionId,
         </div>
       );
     },
-  }), [cwd, isStreaming, onOpenFile, sessionId]);
+  }), [cwd, fileMentions, isStreaming, onOpenFile, sessionId]);
 
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")}>

@@ -92,6 +92,67 @@ function fileUrlToPath(href: string): string | null {
   }
 }
 
+const INLINE_FILE_PREFIX = /^(?:\/(?!\/)|(?:data\/)?\.agent\/code\/|code\/|\.\/)/;
+const INLINE_FILE_EXT = /\.[A-Za-z0-9]{1,12}$/;
+
+function inlineFileBasename(text: string): string {
+  return text.split("/").filter(Boolean).pop() ?? "";
+}
+
+/** A path written out in full: absolute, or the virtual code tree. Not `src/foo.cpp`. */
+function explicitInlineFilePath(text: string): boolean {
+  if (!text || text.length > 400 || text.endsWith("/")) return false;
+  if (/[\s=<>*|{}]/.test(text) || text.includes("→") || text.includes("...")) return false;
+  if (!INLINE_FILE_EXT.test(inlineFileBasename(text))) return false;
+  return INLINE_FILE_PREFIX.test(text);
+}
+
+/**
+ * Basename → the one full path named in this message.
+ * Two different paths with the same name leave the short name unlinked.
+ */
+export function indexInlineFileMentions(markdown: string, cwd?: string): Map<string, string> {
+  const found = new Map<string, string | null>();
+  const re = /`([^`\n]+)`/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown))) {
+    const raw = match[1].trim();
+    if (!explicitInlineFilePath(raw)) continue;
+    const resolved = resolveLocalFileHref(raw, cwd);
+    if (!resolved) continue;
+    const base = inlineFileBasename(raw);
+    const prev = found.get(base);
+    if (prev === undefined) found.set(base, resolved);
+    else if (prev !== resolved) found.set(base, null);
+  }
+  const mentions = new Map<string, string>();
+  for (const [base, filePath] of found) {
+    if (filePath) mentions.set(base, filePath);
+  }
+  return mentions;
+}
+
+/**
+ * Inline code becomes a file only when it is itself a code-zone or absolute
+ * path, or a bare filename that this same message already spelled out once.
+ */
+export function inlineCodeFilePath(
+  text: string,
+  cwd: string | undefined,
+  mentions: ReadonlyMap<string, string>,
+): string | null {
+  const raw = text.replace(/\n$/, "").trim();
+  if (!raw || raw.length > 400 || /[\s=<>*|{}]/.test(raw) || raw.includes("→") || raw.includes("...")) {
+    return null;
+  }
+  if (raw.endsWith("/")) return null;
+  const base = inlineFileBasename(raw);
+  if (!INLINE_FILE_EXT.test(base)) return null;
+  if (explicitInlineFilePath(raw)) return resolveLocalFileHref(raw, cwd);
+  if (raw.includes("/")) return null;
+  return mentions.get(base) ?? null;
+}
+
 export function resolveLocalFileHref(
   href: string | undefined,
   baseDir?: string,
