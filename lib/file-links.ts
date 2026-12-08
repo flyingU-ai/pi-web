@@ -107,23 +107,96 @@ function explicitInlineFilePath(text: string): boolean {
   return INLINE_FILE_PREFIX.test(text);
 }
 
+const CODE_HOME_DIR = /^(?:(?:data\/)?\.agent\/code\/home|code\/home)(?:\/|$)/;
+
+function joinChild(dir: string, name: string): string {
+  return `${dir.replace(/\/+$/, "")}/${name}`;
+}
+
+/** `.../code/home` inside an absolute path, or null. */
+function virtualHomeRoot(abs: string): string | null {
+  for (const marker of ["/code/home", "/.agent/code/home"]) {
+    const at = abs.indexOf(marker);
+    if (at < 0) continue;
+    const end = at + marker.length;
+    if (abs.length === end || abs[end] === "/") return abs.slice(0, end);
+  }
+  return null;
+}
+
+function deeperThanCodeHome(abs: string): boolean {
+  const root = virtualHomeRoot(abs);
+  return !!root && abs.startsWith(`${root}/`) && abs.length > root.length + 1;
+}
+
+function commonDirectory(paths: string[]): string | null {
+  if (paths.length === 0) return null;
+  const parts = paths.map((path) => path.split("/"));
+  const width = Math.min(...parts.map((part) => part.length));
+  const shared: string[] = [];
+  for (let i = 0; i < width; i += 1) {
+    const bit = parts[0][i];
+    if (!parts.every((part) => part[i] === bit)) break;
+    shared.push(bit);
+  }
+  if (shared.length === 0) return null;
+  if (paths[0].startsWith("/")) return `/${shared.filter(Boolean).join("/")}`;
+  return shared.join("/");
+}
+
+/** A `code/home/.../` directory written in this message. Trailing slash required. */
+function mentionedCodeDirectory(raw: string, cwd?: string): string | null {
+  if (!raw.endsWith("/") || raw.includes("...") || /[\s=<>*|{}]/.test(raw)) return null;
+  const stripped = raw.replace(/\/+$/, "");
+  if (!CODE_HOME_DIR.test(stripped) && !stripped.startsWith("/")) return null;
+  const resolved = resolveLocalFileHref(stripped, cwd);
+  if (!resolved || !virtualHomeRoot(resolved)) return null;
+  return resolved;
+}
+
+function bareFileName(raw: string): string | null {
+  if (!raw || raw.includes("/") || raw.endsWith("/") || raw.length > 400) return null;
+  if (/[\s=<>*|{}]/.test(raw) || raw.includes("→") || raw.includes("...")) return null;
+  if (!INLINE_FILE_EXT.test(raw)) return null;
+  return raw;
+}
+
 /**
  * Basename → the one full path named in this message.
+ * A short name with no full path joins the shared `code/home/<dir>` prefix.
  * Two different paths with the same name leave the short name unlinked.
+ * A prefix that is only `code/home` does not link short names.
  */
 export function indexInlineFileMentions(markdown: string, cwd?: string): Map<string, string> {
   const found = new Map<string, string | null>();
+  const directories: string[] = [];
+  const bareNames: string[] = [];
   const re = /`([^`\n]+)`/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(markdown))) {
     const raw = match[1].trim();
-    if (!explicitInlineFilePath(raw)) continue;
-    const resolved = resolveLocalFileHref(raw, cwd);
-    if (!resolved) continue;
-    const base = inlineFileBasename(raw);
-    const prev = found.get(base);
-    if (prev === undefined) found.set(base, resolved);
-    else if (prev !== resolved) found.set(base, null);
+    if (explicitInlineFilePath(raw)) {
+      const resolved = resolveLocalFileHref(raw, cwd);
+      if (!resolved) continue;
+      const base = inlineFileBasename(raw);
+      const prev = found.get(base);
+      if (prev === undefined) found.set(base, resolved);
+      else if (prev !== resolved) found.set(base, null);
+      continue;
+    }
+    const dir = mentionedCodeDirectory(raw, cwd);
+    if (dir) {
+      directories.push(dir);
+      continue;
+    }
+    const bare = bareFileName(raw);
+    if (bare) bareNames.push(bare);
+  }
+  const shared = commonDirectory(directories);
+  if (shared && deeperThanCodeHome(shared)) {
+    for (const base of bareNames) {
+      if (found.get(base) === undefined) found.set(base, joinChild(shared, base));
+    }
   }
   const mentions = new Map<string, string>();
   for (const [base, filePath] of found) {

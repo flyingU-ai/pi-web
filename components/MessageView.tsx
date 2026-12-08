@@ -7,6 +7,7 @@ import { ImagePreview } from "./ImagePreview";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { formatAbsoluteTime } from "@/lib/i18n/format";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantTruncated, isEmptyThinkingBlock } from "@/lib/message-display";
@@ -976,7 +977,7 @@ function BlockView({ block, searchTarget, toolResults, toolStartedAt, assistantT
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} /></div>;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} isStreaming={isStreaming} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
@@ -991,12 +992,13 @@ function TextBlock({ block, isStreaming, cwd, sessionId, onOpenFile }: { block: 
   return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile}>{block.text}</SafeMarkdownBody>;
 }
 
-export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex, isStreaming }: {
   block: ThinkingContent;
   duration?: number;
   sessionId?: string;
   entryId?: string;
   blockIndex: number;
+  isStreaming?: boolean;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(isThinkingExpandedByDefault);
@@ -1005,7 +1007,9 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
   const [error, setError] = useState<string | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
-  const preview = getThinkingPreview(block.thinking);
+  const liveThinking = block.deferred ? (content ?? "") : block.thinking;
+  const pacedThinking = useThrottledValue(liveThinking, 50, !isStreaming);
+  const preview = getThinkingPreview(isStreaming ? pacedThinking : block.thinking);
 
   // Keep already-mounted blocks in sync when the preference changes.
   useEffect(() => {
@@ -1096,7 +1100,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
             overflowWrap: "anywhere",
           }}
         >
-           {loading ? t("i18n.loadingThinking") : error ?? (block.deferred ? content : block.thinking)}
+           {loading ? t("i18n.loadingThinking") : error ?? (isStreaming ? pacedThinking : (block.deferred ? content : block.thinking))}
         </div>
       )}
       {duration !== undefined && (

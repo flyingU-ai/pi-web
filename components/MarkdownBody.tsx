@@ -6,6 +6,7 @@ import { indexInlineFileMentions, inlineCodeFilePath, parsePdfPageFragment, reso
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { markdownRehypePlugins, markdownRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { useI18n } from "@/hooks/useI18n";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { ImagePreview } from "./ImagePreview";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 
@@ -182,8 +183,11 @@ function MarkdownImage({
   );
 }
 
+const STREAM_PAINT_MS = 50;
+
 export function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, keepLineBreaks }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
+  const paintedMarkdown = useThrottledValue(normalizedMarkdown, STREAM_PAINT_MS, !isStreaming);
   const fileMentions = useMemo(
     () => (isStreaming ? new Map<string, string>() : indexInlineFileMentions(normalizedMarkdown, cwd)),
     [cwd, isStreaming, normalizedMarkdown],
@@ -288,7 +292,7 @@ export function MarkdownBody({ children, className, isStreaming, cwd, sessionId,
         urlTransform={onOpenFile ? markdownUrlTransform : undefined}
         components={components}
       >
-        {normalizedMarkdown}
+        {paintedMarkdown}
       </ReactMarkdown>
     </div>
   );
