@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { rememberExtraGoal } from "@/lib/extra-runner";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { withWebAdmin } from "@/lib/web-admin-scope";
@@ -33,6 +34,14 @@ async function postAgent(
 
     // Fast path: already-running session
     const existing = getRpcSession(id);
+    if (body.type === "prompt" && typeof body.message === "string" && body.message.trim()) {
+      try {
+        const goalFile = existing?.sessionFile || await resolveSessionPath(id);
+        if (goalFile) rememberExtraGoal(goalFile, id, body.message);
+      } catch {
+        // Extra bookkeeping must not reject an ordinary prompt.
+      }
+    }
     if (body.type === "set_tools") {
       const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
       if (!existing?.isAlive() && !filePath) {

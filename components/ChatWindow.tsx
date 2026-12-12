@@ -277,6 +277,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   });
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
 
+  const [extraOn, setExtraOn] = useState(false);
+  const [extraPhase, setExtraPhase] = useState("off");
+  const [extraNote, setExtraNote] = useState("");
+  const extraOnRef = useRef(false);
+  extraOnRef.current = extraOn;
+
   const {
     loading, error, messages, activeToolResults, toolStartedAt, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
@@ -306,8 +312,78 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
+    beforeUserPrompt: async (sid) => {
+      if (!extraOnRef.current) return;
+      await fetch(`/api/sessions/${encodeURIComponent(sid)}/extra`, adminFetchInit({
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ on: true }),
+      }));
+    },
   });
   const sessionBusy = agentRunning || bashRunning;
+  const refreshExtra = useCallback(async (sessionId: string) => {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/extra`, adminFetchInit());
+    if (!response.ok) return;
+    const data = await response.json() as { on?: boolean; phase?: string; note?: string };
+    setExtraOn(Boolean(data.on));
+    extraOnRef.current = Boolean(data.on);
+    setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
+    setExtraNote(typeof data.note === "string" ? data.note : "");
+  }, []);
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (!sessionId) return;
+    let cancel = false;
+    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/extra`, adminFetchInit())
+      .then(async (response) => {
+        if (!response.ok || cancel) return null;
+        return response.json() as Promise<{ on?: boolean; phase?: string; note?: string }>;
+      })
+      .then((data) => {
+        if (!data || cancel) return;
+        if (!data.on && extraOnRef.current) return;
+        setExtraOn(Boolean(data.on));
+        extraOnRef.current = Boolean(data.on);
+        setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
+        setExtraNote(typeof data.note === "string" ? data.note : "");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [session?.id]);
+  const wasSessionBusyRef = useRef(false);
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (wasSessionBusyRef.current && !sessionBusy && sessionId) void refreshExtra(sessionId);
+    wasSessionBusyRef.current = sessionBusy;
+  }, [refreshExtra, session?.id, sessionBusy]);
+  const toggleExtra = useCallback(async (on: boolean) => {
+    const previous = extraOnRef.current;
+    extraOnRef.current = on;
+    setExtraOn(on);
+    setExtraPhase(on ? "idle" : "off");
+    setExtraNote("");
+    const sessionId = session?.id;
+    if (!sessionId) return;
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/extra`, adminFetchInit({
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ on }),
+      }));
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json() as { on?: boolean; phase?: string; note?: string };
+      setExtraOn(Boolean(data.on));
+      extraOnRef.current = Boolean(data.on);
+      setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
+      setExtraNote(typeof data.note === "string" ? data.note : "");
+    } catch {
+      extraOnRef.current = previous;
+      setExtraOn(previous);
+    }
+  }, [session?.id]);
   useEffect(() => {
     if (!isNew || !newSessionCwd) return;
     void ensureNewSession();
@@ -1116,6 +1192,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
       cwd={session?.cwd ?? newSessionCwd}
       onComposerReady={isNew && newSessionCwd ? () => { void ensureNewSession(); } : undefined}
+      extraOn={extraOn}
+      extraPhase={extraPhase}
+      extraNote={extraNote}
+      onExtraToggle={(on) => { void toggleExtra(on); }}
     />
   );
 

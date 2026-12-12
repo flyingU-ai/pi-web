@@ -2564,6 +2564,9 @@ export async function startRpcSession(
         void notifySessionComplete(completedSessionId).catch((error) => {
           console.error("[pi-web] failed to send completion push:", error instanceof Error ? error.message : error);
         });
+        void import("./extra-runner").then((extra) => extra.onExtraTurnComplete(completedSessionId)).catch((error) => {
+          console.error("[pi-web] extra loop failed:", error instanceof Error ? error.message : error);
+        });
       },
       suppressCompletionNotifications: Boolean(subagentResources),
       ...(builtins?.mcpHost ? { mcpHost: builtins.mcpHost } : {}),

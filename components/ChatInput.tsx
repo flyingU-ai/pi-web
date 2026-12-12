@@ -97,6 +97,10 @@ interface Props {
   cwd?: string | null;
   /** New-session warmup: focus the composer without waiting for the first send. */
   onComposerReady?: () => void;
+  extraOn?: boolean;
+  extraPhase?: string;
+  extraNote?: string;
+  onExtraToggle?: (on: boolean) => void;
 }
 
 export interface ChatInputHandle {
@@ -610,6 +614,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   cwd,
   compact = false,
   onComposerReady,
+  extraOn = false,
+  extraPhase = "off",
+  extraNote = "",
+  onExtraToggle,
 }: Props, ref) {
   const { t } = useI18n();
   const { fontSize } = useChatAppearance();
@@ -2405,6 +2413,33 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
+            {onExtraToggle && (
+              <button
+                type="button"
+                aria-pressed={extraOn}
+                title={extraOn ? (extraNote || t("chat.extraHintOn")) : t("chat.extraHintOff")}
+                onClick={() => onExtraToggle(!extraOn)}
+                style={{
+                  flexShrink: 0,
+                  height: 32,
+                  padding: "0 8px",
+                  background: extraOn ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "none",
+                  border: "none",
+                  borderRadius: 9,
+                  color: extraOn ? "var(--accent)" : "var(--text-muted)",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {extraOn && extraPhase === "watching"
+                  ? t("chat.extraWatching")
+                  : extraOn && extraPhase === "query-error"
+                    ? t("chat.extraError")
+                    : t("chat.extra")}
+              </button>
+            )}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector

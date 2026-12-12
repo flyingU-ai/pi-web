@@ -3,6 +3,9 @@ import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 
 export function registerNodeInstrumentation(): void {
   configureHttpDispatcher();
+  void import("@/lib/extra-runner").then((extra) => extra.resumeExtraLoops()).catch((error) => {
+    console.error("[pi-web] extra resume failed:", error instanceof Error ? error.message : error);
+  });
 
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when

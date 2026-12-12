@@ -195,6 +195,8 @@ export interface UseAgentSessionOptions {
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
   deferInitialScroll?: boolean;
+  /** Runs after the session exists and before the prompt is posted. */
+  beforeUserPrompt?: (sessionId: string) => Promise<void>;
 }
 
 export type ThinkingLevelOption = "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -329,6 +331,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
+  const beforeUserPromptRef = useRef(opts.beforeUserPrompt);
+  beforeUserPromptRef.current = opts.beforeUserPrompt;
 
   const isNew = session === null && newSessionCwd !== null;
 
@@ -1796,11 +1800,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const dispatchPrompt = (sid: string) => {
       sentSessionId = sid;
       promptRequestStarted = true;
-      void sendAgentCommand(sid, {
-        type: "prompt",
-        message,
-        ...(piImages?.length ? { images: piImages } : {}),
-      }).then(() => {
+      void (async () => {
+        try {
+          await beforeUserPromptRef.current?.(sid);
+        } catch {
+          // Extra must not block an ordinary send.
+        }
+        await sendAgentCommand(sid, {
+          type: "prompt",
+          message,
+          ...(piImages?.length ? { images: piImages } : {}),
+        });
+      })().then(() => {
         if (isSlashCommandPrompt) void waitForPromptSettlement(sid, promptRunId);
       }).catch((e) => {
         rollbackPrompt(e);
