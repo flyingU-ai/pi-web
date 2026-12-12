@@ -23,6 +23,22 @@ test("inline SVG is served with a script-blocking content security policy", () =
   assert.match(streamBlock, /frame-ancestors 'self'/);
 });
 
+test("html preview streams the file under a script sandbox and leaves docx alone", () => {
+  const previewStart = source.indexOf('if (type === "preview")');
+  const watchStart = source.indexOf('if (type === "watch")', previewStart);
+  assert.ok(previewStart !== -1 && watchStart > previewStart);
+  const previewBlock = source.slice(previewStart, watchStart);
+  const htmlBranch = previewBlock.slice(0, previewBlock.indexOf('if (previewExt !== "docx")'));
+  assert.match(htmlBranch, /previewExt === "html" \|\| previewExt === "htm"/);
+  assert.match(htmlBranch, /HTML_PREVIEW_MAX_BYTES/);
+  assert.match(htmlBranch, /"Content-Security-Policy": "sandbox allow-scripts"/);
+  const cspHeader = htmlBranch.slice(htmlBranch.indexOf('"Content-Security-Policy"'));
+  assert.doesNotMatch(cspHeader, /frame-ancestors/);
+  assert.doesNotMatch(htmlBranch, /default-src 'none'/);
+  assert.match(previewBlock, /DOCX_PREVIEW_MAX_BYTES/);
+  assert.match(previewBlock, /default-src 'none'/);
+});
+
 test("the restrictive headers are applied to every streamFile response shape", () => {
   // The header object is shared by the full-body, 416, and 206 paths.
   const headerObject = streamBlock.indexOf("const headers");

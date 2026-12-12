@@ -60,6 +60,18 @@ test("TextFileViewer keeps first-mount preview eligibility across Strict Effects
   assert.match(block, /defaultPreviewEligibleRef\.current[\s\S]*updateDisplayMode\("preview"\)/);
 });
 
+test("truncated HTML still previews from the file, truncated markdown does not", () => {
+  const block = functionBlock("TextFileViewer", null);
+  assert.match(block, /const htmlReady = data\?\.language === "html"/);
+  assert.match(block, /const markdownReady = data\?\.language === "markdown" && !data\.truncated/);
+  assert.match(block, /const hasPreview = isHtml \|\| \(isMarkdown && !data\?\.truncated\)/);
+  assert.match(block, /fetch\(url, \{ signal: ac\.signal, credentials: "same-origin" \}\)/);
+  assert.match(block, /getFileApiUrl\(filePath, "preview"/);
+  assert.match(block, /srcDoc=\{data\?\.truncated \? \(htmlPreviewDoc \?\? ""\) : content\}/);
+  assert.doesNotMatch(block, /src=\{data\?\.truncated \? getFileApiUrl/);
+  assert.match(block, /data\?\.truncated && effectiveDisplayMode !== "preview"/);
+});
+
 test("markdown table tokens stay inline despite Tailwind's table utility", () => {
   const html = renderToStaticMarkup(
     React.createElement(

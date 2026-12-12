@@ -56,6 +56,9 @@ import { hasParentDirectorySegment } from "@/lib/path-security";
 import { readTextPreviewChunk } from "@/lib/text-preview";
 
 const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch", "thumb"] as const;
+// A generated report can embed its images. 32MB covers those pages without
+// pulling them through the 256KB source pager.
+const HTML_PREVIEW_MAX_BYTES = 32 * 1024 * 1024;
 type FileRequestType = typeof FILE_REQUEST_TYPES[number];
 const FILE_REQUEST_TYPE_SET = new Set<string>(FILE_REQUEST_TYPES);
 const MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
@@ -643,6 +646,7 @@ export async function GET(
         ...chunk,
         language,
         size: stat.size,
+        mtimeMs: Math.trunc(stat.mtimeMs),
         writable: !isReadonlyDataPoolPath(filePath),
       });
     }
@@ -676,7 +680,30 @@ export async function GET(
       if (!stat?.isFile()) {
         return NextResponse.json({ error: "Not a file" }, { status: 400 });
       }
-      if (getFileExt(filePath) !== "docx") {
+      const previewExt = getFileExt(filePath);
+      // The viewer fetches these bytes and puts them in a sandboxed srcDoc.
+      // frame-ancestors 'self' would block that document: the lab page on
+      // :5184 is an ancestor of the assistant frame. The sandbox on this
+      // response still covers opening the URL directly, so its scripts cannot
+      // become the Pi Web origin. Inline scripts, styles, and data images stay
+      // allowed; the docx policy below would strip them.
+      if (previewExt === "html" || previewExt === "htm") {
+        if (stat.size > HTML_PREVIEW_MAX_BYTES) {
+          return NextResponse.json({ error: "HTML too large for preview (>32MB)" }, { status: 413 });
+        }
+        return new Response(createFileBodyStream(filePath), {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": String(stat.size),
+            "Cache-Control": "no-cache",
+            "Content-Disposition": getContentDisposition(filePath, false),
+            "Content-Security-Policy": "sandbox allow-scripts",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (previewExt !== "docx") {
         return NextResponse.json({ error: "Preview not available for this file type" }, { status: 400 });
       }
       if (stat.size > DOCX_PREVIEW_MAX_BYTES) {

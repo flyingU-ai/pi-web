@@ -59,6 +59,8 @@ interface FileData {
   size: number;
   nextOffset: number;
   truncated: boolean;
+  /** Whole-file mtime. The large-HTML iframe uses it so a rewrite reloads. */
+  mtimeMs?: number;
   writable?: boolean;
 }
 
@@ -1175,6 +1177,15 @@ function TextFileViewer({
   const [savedContent, setSavedContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveHint, setSaveHint] = useState("");
+  const [htmlPreviewDoc, setHtmlPreviewDoc] = useState<string | null>(null);
+  const [htmlPreviewError, setHtmlPreviewError] = useState<string | null>(null);
+  const htmlPreviewKeyRef = useRef("");
+  const htmlPreviewKey = `${filePath}\0${sourceSessionId ?? ""}`;
+  if (htmlPreviewKeyRef.current !== htmlPreviewKey) {
+    htmlPreviewKeyRef.current = htmlPreviewKey;
+    if (htmlPreviewDoc !== null) setHtmlPreviewDoc(null);
+    if (htmlPreviewError !== null) setHtmlPreviewError(null);
+  }
   const dirty = draft !== savedContent;
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -1363,15 +1374,40 @@ function TextFileViewer({
     // is usually more useful viewed than read as source. Both have a preview
     // mode already; the source tab stays one click away. A restored choice or
     // explicit mode hint always wins over this default.
-    if (
-      defaultPreviewEligibleRef.current
-      && !data?.truncated
-      && (data?.language === "markdown" || data?.language === "html")
-    ) {
+    // Truncated markdown still has to finish loading before it can render.
+    // Truncated HTML previews from the file itself, so it can open immediately.
+    const htmlReady = data?.language === "html";
+    const markdownReady = data?.language === "markdown" && !data.truncated;
+    if (defaultPreviewEligibleRef.current && (htmlReady || markdownReady)) {
       defaultPreviewEligibleRef.current = false;
       updateDisplayMode("preview");
     }
   }, [data?.language, data?.truncated, updateDisplayMode]);
+
+  useEffect(() => {
+    // A sandboxed iframe navigation drops the login cookie and is framed by
+    // the :5184 lab page, so Chrome refuses it. The parent fetch keeps the
+    // cookie; srcDoc then renders the bytes inside the sandbox.
+    if (data?.language !== "html" || !data.truncated || displayMode !== "preview") return;
+    const ac = new AbortController();
+    setHtmlPreviewDoc(null);
+    setHtmlPreviewError(null);
+    const url = getFileApiUrl(filePath, "preview", sourceSessionId, { v: data.mtimeMs });
+    fetch(url, { signal: ac.signal, credentials: "same-origin" })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .then((text) => {
+        if (!ac.signal.aborted) setHtmlPreviewDoc(text);
+      })
+      .catch((err: unknown) => {
+        if (ac.signal.aborted) return;
+        setHtmlPreviewDoc(null);
+        setHtmlPreviewError(err instanceof Error ? err.message : String(err));
+      });
+    return () => ac.abort();
+  }, [data?.language, data?.truncated, data?.mtimeMs, displayMode, filePath, sourceSessionId]);
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
   const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
@@ -1449,7 +1485,7 @@ function TextFileViewer({
   const language = data?.language ?? "text";
   const isHtml = language === "html";
   const isMarkdown = language === "markdown";
-  const hasPreview = !data?.truncated && (isHtml || isMarkdown);
+  const hasPreview = isHtml || (isMarkdown && !data?.truncated);
   const effectiveDisplayMode = isDeletedDiff ? "diff" : displayMode;
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
@@ -1765,7 +1801,7 @@ function TextFileViewer({
         </div>
       </div>
 
-      {data?.truncated && (
+      {data?.truncated && effectiveDisplayMode !== "preview" && (
         <div
           className="file-viewer-load-more"
           style={{
@@ -1803,17 +1839,28 @@ function TextFileViewer({
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
           viewerStateRef.current.scrollLeft = event.currentTarget.scrollLeft;
         }}
-        style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: data?.truncated ? 48 : undefined }}
+        style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: data?.truncated && effectiveDisplayMode !== "preview" ? 48 : undefined }}
       >
         {effectiveDisplayMode === "diff" && hasGitDiff ? (
           <DiffView patch={gitDiff.patch!} />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
-          <iframe
-            srcDoc={content}
-            sandbox="allow-scripts"
-            style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
-             title={t("i18n.htmlPreview")}
-          />
+          data?.truncated && htmlPreviewError ? (
+            <div style={{ padding: 24, color: "#f87171", fontSize: 13 }}>{htmlPreviewError}</div>
+          ) : data?.truncated && htmlPreviewDoc == null ? (
+            <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
+              {t("i18n.loading")}
+            </div>
+          ) : (
+            <iframe
+              // Truncated source is only the first 256KB. The parent fetch
+              // above supplies the whole file. A complete read uses that
+              // buffer so an unsaved edit still shows up before it is written.
+              srcDoc={data?.truncated ? (htmlPreviewDoc ?? "") : content}
+              sandbox="allow-scripts"
+              style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
+              title={t("i18n.htmlPreview")}
+            />
+          )
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
           <div
             className="markdown-body markdown-file-preview"
