@@ -18,7 +18,7 @@ import {
   preferUserBashExtension,
 } from "./project-command-env";
 import { interruptSteer, wrapToolsForSteerInPlace } from "./bash-steer-interrupt";
-import { envThinkingLevel } from "./thinking-level-env";
+import { envThinkingLevel, startupThinkingLevel, thinkingLevelAfterModelChange } from "./thinking-level-env";
 import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionComplete } from "./web-push";
@@ -946,7 +946,14 @@ export class AgentSessionWrapper {
           model = this.inner.modelRuntime.getModel(provider, modelId);
         }
         if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+        const previous = this.inner.model;
         await this.inner.setModel(model);
+        const switchedThinking = thinkingLevelAfterModelChange(
+          this.inner.settingsManager.getModelThinkingLevel(model.provider, model.id),
+          previous ? this.inner.settingsManager.getModelThinkingLevel(previous.provider, previous.id) : undefined,
+          envThinkingLevel(),
+        );
+        if (switchedThinking) this.inner.setThinkingLevel(switchedThinking);
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider };
@@ -2513,17 +2520,25 @@ export async function startRpcSession(
     const restoredModel = savedModel
       ? services.modelRuntime.getModel(savedModel.provider, savedModel.modelId)
       : undefined;
-    const resolvedThinking = thinkingLevel ?? envThinkingLevel();
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultProvider && defaultModelId
           ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
           : {}),
-        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
       });
     const startupModel = restoredModel && services.modelRuntime.hasConfiguredAuth(restoredModel.provider)
       ? restoredModel
       : initial?.model;
+    const resolvedThinking = hasExistingMessages
+      ? thinkingLevel
+      : startupThinkingLevel(
+          thinkingLevel,
+          startupModel
+            ? services.settingsManager.getModelThinkingLevel(startupModel.provider, startupModel.id)
+            : undefined,
+          envThinkingLevel(),
+          initial?.thinkingLevel,
+        );
     const deferredModel = hasExistingMessages
       ? savedModel && !restoredModel
         ? findDeferredModel(services.modelRuntime, savedModel.provider, savedModel.modelId)
@@ -2533,7 +2548,7 @@ export async function startRpcSession(
       services,
       sessionManager,
       ...(startupModel ? { model: startupModel } : {}),
-      ...(initial?.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
+      ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
       ...(scope.scopedModels.length > 0 ? { scopedModels: [...scope.scopedModels] } : {}),
       ...(toolsOption !== undefined ? { tools: toolsOption } : {}),
       ...(subagentResources ? { excludeTools: [...SUBAGENT_CONTROL_TOOL_NAMES] } : {}),

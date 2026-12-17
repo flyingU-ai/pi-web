@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   createAgentSessionFromServices,
@@ -666,7 +667,7 @@ export function createSubagentController(
     }
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
     if (!sessionPath) return null;
-    const manager = SessionManager.open(sessionPath);
+    const manager = SessionManager.open(sessionPath, dirname(sessionPath));
     const run = readSubagentRun(manager.getEntries() as unknown as SessionEntry[], sessionId, sessionPath);
     return run && settleOrphanedRun(run);
   }

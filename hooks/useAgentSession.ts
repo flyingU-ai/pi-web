@@ -1965,6 +1965,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!sid) return;
       try {
         await sendAgentCommand(sid, { type: "set_model", provider, modelId });
+        if (thinkingLevelOverrideRef.current === null) {
+          const state = await sendAgentCommand<{ thinkingLevel?: string }>(sid, { type: "get_state" });
+          const level = asConcreteThinkingLevel(state?.thinkingLevel);
+          if (level) setNewSessionDefaultThinkingLevel(level);
+        }
       } catch (e) {
         console.error("Failed to set model:", e);
       }
