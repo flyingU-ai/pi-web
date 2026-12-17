@@ -1,6 +1,8 @@
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { emptyExtra, type ExtraState } from "./extra-loop";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { emptyExtra, locateManifest, platformFromRecord, type ExtraState, type PlatformFields } from "./extra-loop";
+
+export type PlatformCreds = PlatformFields;
 
 const TAIL_BYTES = 512 * 1024;
 
@@ -25,10 +27,12 @@ export function normalizeExtra(value: unknown, sessionId: string): ExtraState {
     watching: asStringList(row.watching),
     sent: asStringList(row.sent),
     inflight: asStringList(row.inflight),
-    phase: phase === "idle" || phase === "watching" || phase === "query-error" || phase === "sent" || phase === "off"
+    phase: phase === "idle" || phase === "watching" || phase === "query-error" || phase === "sent" || phase === "off" || phase === "missing-credentials"
       ? phase
       : (row.on === true ? "idle" : "off"),
     note: typeof row.note === "string" ? row.note : "",
+    manifestPath: typeof row.manifestPath === "string" ? row.manifestPath : "",
+    projectName: typeof row.projectName === "string" ? row.projectName : "",
     rounds: Array.isArray(row.rounds)
       ? row.rounds.flatMap((round) => {
         if (!round || typeof round !== "object") return [];
@@ -57,6 +61,28 @@ export function writeExtra(sessionFile: string, state: ExtraState): void {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2));
   renameSync(tmp, path);
+}
+
+export function readPlatform(manifestPath: string): PlatformCreds | null {
+  if (!manifestPath || manifestPath.includes("..")) return null;
+  try {
+    return platformFromRecord(JSON.parse(readFileSync(manifestPath, "utf8")), basename(dirname(manifestPath)));
+  } catch {
+    return null;
+  }
+}
+
+export function manifestFromText(text: string, remembered = ""): string {
+  const located = locateManifest(text, (path) => {
+    try {
+      return existsSync(path);
+    } catch {
+      return false;
+    }
+  });
+  if (located) return located;
+  if (remembered && readPlatform(remembered)) return remembered;
+  return "";
 }
 
 export function readSessionTail(sessionFile: string): string {

@@ -10,6 +10,7 @@ function view(state: ReturnType<typeof readExtra>) {
     phase: state.phase,
     note: state.note,
     watching: state.watching,
+    project: state.projectName,
     rounds: state.rounds.slice(-10),
   };
 }

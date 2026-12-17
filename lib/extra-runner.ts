@@ -1,61 +1,85 @@
 import { execFile } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { lexicalAdminCodePath } from "./admin-path-gate";
 import {
   EXTRA_POLL_MS,
   EXTRA_STATUS_TIMEOUT_MS,
   classifyTrainStatus,
   commitSent,
+  expandCodeHomeMentions,
+  markMissingCredentials,
   newestTaskIds,
   parseSessionLines,
   planArm,
   planTick,
   rememberGoal,
+  scrubSecret,
   setExtraEnabled,
   type ExtraState,
   type StatusSnapshot,
 } from "./extra-loop";
-import { readExtra, readSessionTail, writeExtra } from "./extra-store";
+import { manifestFromText, readExtra, readPlatform, readSessionTail, writeExtra, type PlatformCreds } from "./extra-store";
 import { getRpcSession, startRpcSession } from "./rpc-manager";
-import { fileIsUnder, sessionsStoreRoot } from "./web-admin-scope";
+import { adminFromSessionFile, fileIsUnder, sessionsStoreRoot, warehouseRoot } from "./web-admin-scope";
 
 const armed = new Map<string, { file: string; due: number }>();
 const sending = new Set<string>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let resumed = false;
 
-function aiArgs(kind: "status" | "logs", taskId: string): string[] {
+function runAi(kind: "status" | "logs", taskId: string, creds: PlatformCreds): Promise<{ exitCode: number; stdout: string }> {
   const args = ["train", kind];
-  const cluster = process.env.AI_CLUSTER_ID?.trim();
-  const space = process.env.AI_SPACE_ID?.trim();
-  if (cluster) args.push("--cluster-id", cluster);
-  if (space) args.push("--space-id", space);
   if (kind === "status") args.push("--json");
   args.push(taskId);
-  return args;
-}
-
-function runAi(kind: "status" | "logs", taskId: string): Promise<{ exitCode: number; stdout: string }> {
+  const env = {
+    ...process.env,
+    AI_TOKEN: creds.token,
+    AI_CLUSTER_ID: creds.clusterId,
+    AI_SPACE_ID: creds.spaceId,
+  };
   return new Promise((resolve) => {
     execFile(
       "ai-cli",
-      aiArgs(kind, taskId),
-      { timeout: EXTRA_STATUS_TIMEOUT_MS, maxBuffer: 2_000_000, killSignal: "SIGKILL" },
+      args,
+      { env, timeout: EXTRA_STATUS_TIMEOUT_MS, maxBuffer: 2_000_000, killSignal: "SIGKILL" },
       (error, stdout, stderr) => {
         const code = typeof (error as { code?: unknown } | null)?.code === "number"
           ? (error as { code: number }).code
           : (error ? 1 : 0);
-        const out = String(stdout ?? "");
-        const err = String(stderr ?? "").trim();
+        const out = scrubSecret(String(stdout ?? ""), creds.token);
+        const err = scrubSecret(String(stderr ?? ""), creds.token).trim();
         resolve({ exitCode: code, stdout: code === 0 ? out : `${out}\n${err}`.trim() });
       },
     );
   });
 }
 
-async function queryStatuses(ids: readonly string[]): Promise<Record<string, StatusSnapshot>> {
-  const rows = await Promise.all(ids.map(async (id) => [id, await runAi("status", id)] as const));
+async function queryStatuses(ids: readonly string[], creds: PlatformCreds): Promise<Record<string, StatusSnapshot>> {
+  const rows = await Promise.all(ids.map(async (id) => [id, await runAi("status", id, creds)] as const));
   return Object.fromEntries(rows);
+}
+
+function withRealCodeHome(text: string, sessionFile: string): string {
+  const admin = adminFromSessionFile(sessionFile);
+  const warehouse = warehouseRoot();
+  if (!admin || !warehouse) return text;
+  return expandCodeHomeMentions(text, (virtualPath) => lexicalAdminCodePath(join(warehouse, virtualPath), admin));
+}
+
+function credentialsFor(state: ExtraState, text: string): { creds: PlatformCreds; manifestPath: string } | null {
+  const manifestPath = manifestFromText(text, state.manifestPath);
+  if (!manifestPath) return null;
+  const creds = readPlatform(manifestPath);
+  if (!creds) return null;
+  return { creds, manifestPath };
+}
+
+function missingNote(text: string, remembered: string): string {
+  const manifestPath = manifestFromText(text, remembered);
+  if (!manifestPath) return "没有找到项目 .manifest.json，不会自动发送";
+  const name = basename(dirname(manifestPath));
+  return `${name} 的 .manifest.json 缺 platform 凭证，不会自动发送`;
 }
 
 function ensureTimer(): void {
@@ -100,34 +124,60 @@ async function tick(sessionId: string, file: string): Promise<void> {
     forgetExtra(sessionId);
     return;
   }
-  const ids = (state.inflight.length > 0 ? state.inflight : state.watching).slice(0, 4);
+  const tail = withRealCodeHome(readSessionTail(file), file);
+  const parsed = parseSessionLines(tail.split("\n"));
+  const fresh = state.inflight.length > 0
+    ? []
+    : newestTaskIds(tail, [...state.sent, ...state.inflight]);
+  const ids = (state.inflight.length > 0
+    ? state.inflight
+    : [...new Set([...state.watching, ...fresh])]).slice(-4);
   if (ids.length === 0) {
     forgetExtra(sessionId);
     return;
   }
-  const tail = readSessionTail(file);
-  const summary = parseSessionLines(tail.split("\n")).summary;
-  const statuses = await queryStatuses(ids);
-  const terminal = ids.every((id) => {
+  const found = credentialsFor(state, tail);
+  if (!found) {
+    writeExtra(file, markMissingCredentials(state, missingNote(tail, state.manifestPath)));
+    forgetExtra(sessionId);
+    return;
+  }
+  const creds = found.creds;
+  const withProject = {
+    ...state,
+    manifestPath: found.manifestPath,
+    projectName: creds.projectName,
+  };
+  const statuses = await queryStatuses(ids, creds);
+  const current = fresh.length > 0 && state.inflight.length === 0
+    ? planArm(withProject, tail, statuses)
+    : withProject;
+  const watchIds = (current.inflight.length > 0 ? current.inflight : current.watching).slice(0, 4);
+  if (watchIds.length === 0) {
+    writeExtra(file, current);
+    forgetExtra(sessionId);
+    return;
+  }
+  const terminal = watchIds.every((id) => {
     const row = statuses[id];
     return row ? classifyTrainStatus(row.stdout, row.exitCode) === "terminal" : false;
   });
   const logs: Record<string, string> = {};
   if (terminal && !sessionBusy(sessionId)) {
-    await Promise.all(ids.map(async (id) => {
+    await Promise.all(watchIds.map(async (id) => {
       try {
-        const log = await runAi("logs", id);
-        logs[id] = log.exitCode === 0 ? log.stdout : "";
+        const log = await runAi("logs", id, creds);
+        logs[id] = log.exitCode === 0 ? scrubSecret(log.stdout, creds.token) : "";
       } catch {
         logs[id] = "";
       }
     }));
   }
   const planned = planTick({
-    state,
+    state: current,
     busy: sessionBusy(sessionId),
     tail,
-    summary,
+    summary: parsed.summary,
     statuses,
     logs,
   });
@@ -139,12 +189,12 @@ async function tick(sessionId: string, file: string): Promise<void> {
   sending.add(sessionId);
   writeExtra(file, planned.state);
   try {
-    await deliver(sessionId, file, planned.send);
-    const ended = ids.map((id) => {
+    await deliver(sessionId, file, scrubSecret(planned.send, creds.token));
+    const ended = watchIds.map((id) => {
       const row = statuses[id];
       return row ? classifyTrainStatus(row.stdout, row.exitCode) : "unknown";
     }).join(",");
-    writeExtra(file, commitSent(planned.state, ids, ended, new Date().toISOString()));
+    writeExtra(file, commitSent(planned.state, watchIds, ended, new Date().toISOString()));
     forgetExtra(sessionId);
   } catch (error) {
     const current = readExtra(file, sessionId);
@@ -180,10 +230,21 @@ export async function onExtraTurnComplete(sessionId: string): Promise<void> {
   if (!file) return;
   const state = readExtra(file, sessionId);
   if (!state.on) return;
-  const { turnText } = parseSessionLines(readSessionTail(file).split("\n"));
-  const fresh = newestTaskIds(turnText, [...state.sent, ...state.inflight]);
-  const statuses = fresh.length > 0 ? await queryStatuses(fresh) : {};
-  const next = planArm(state, turnText, statuses);
+  const tail = withRealCodeHome(readSessionTail(file), file);
+  const { turnText } = parseSessionLines(tail.split("\n"));
+  const fresh = newestTaskIds(tail, [...state.sent, ...state.inflight]);
+  const found = credentialsFor(state, `${turnText}\n${tail}`);
+  if (fresh.length > 0 && !found) {
+    writeExtra(file, markMissingCredentials(state, missingNote(`${turnText}\n${tail}`, state.manifestPath)));
+    forgetExtra(sessionId);
+    return;
+  }
+  const statuses = fresh.length > 0 && found ? await queryStatuses(fresh, found.creds) : {};
+  const next = planArm(state, tail, statuses);
+  if (found) {
+    next.manifestPath = found.manifestPath;
+    next.projectName = found.creds.projectName;
+  }
   writeExtra(file, next);
   if (next.watching.length > 0) arm(sessionId, file, Date.now() + EXTRA_POLL_MS);
   else forgetExtra(sessionId);

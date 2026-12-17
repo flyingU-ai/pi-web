@@ -100,6 +100,9 @@ interface Props {
   extraOn?: boolean;
   extraPhase?: string;
   extraNote?: string;
+  extraProject?: string;
+  extraWatching?: string[];
+  extraRounds?: { taskIds: string[]; sentAt: string; ended: string }[];
   onExtraToggle?: (on: boolean) => void;
 }
 
@@ -617,9 +620,16 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   extraOn = false,
   extraPhase = "off",
   extraNote = "",
+  extraProject = "",
+  extraWatching = [],
+  extraRounds = [],
   onExtraToggle,
 }: Props, ref) {
   const { t } = useI18n();
+  const [extraLogOpen, setExtraLogOpen] = useState(false);
+  useEffect(() => {
+    if (!extraOn) setExtraLogOpen(false);
+  }, [extraOn]);
   const { fontSize } = useChatAppearance();
   const isMobile = useIsMobile();
   const enterSendMode = useEnterSendMode();
@@ -2414,31 +2424,96 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </svg>
             </button>
             {onExtraToggle && (
-              <button
-                type="button"
-                aria-pressed={extraOn}
-                title={extraOn ? (extraNote || t("chat.extraHintOn")) : t("chat.extraHintOff")}
-                onClick={() => onExtraToggle(!extraOn)}
-                style={{
-                  flexShrink: 0,
-                  height: 32,
-                  padding: "0 8px",
-                  background: extraOn ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "none",
-                  border: "none",
-                  borderRadius: 9,
-                  color: extraOn ? "var(--accent)" : "var(--text-muted)",
-                  cursor: "pointer",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {extraOn && extraPhase === "watching"
-                  ? t("chat.extraWatching")
-                  : extraOn && extraPhase === "query-error"
-                    ? t("chat.extraError")
-                    : t("chat.extra")}
-              </button>
+              <span style={{ position: "relative", flexShrink: 0 }}>
+                <button
+                  type="button"
+                  aria-pressed={extraOn}
+                  aria-expanded={extraOn ? extraLogOpen : undefined}
+                  title={extraOn
+                    ? [extraProject, extraWatching.join(" "), extraNote].filter(Boolean).join(" · ") || t("chat.extraHintOn")
+                    : t("chat.extraHintOff")}
+                  onClick={() => {
+                    if (!extraOn) onExtraToggle(true);
+                    else setExtraLogOpen((open) => !open);
+                  }}
+                  style={{
+                    height: 32,
+                    padding: "0 8px",
+                    background: extraOn ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "none",
+                    border: "none",
+                    borderRadius: 9,
+                    color: extraOn ? "var(--accent)" : "var(--text-muted)",
+                    cursor: "pointer",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {!extraOn
+                    ? t("chat.extra")
+                    : extraPhase === "watching"
+                      ? t("chat.extraWatching")
+                      : extraPhase === "sent"
+                        ? t("chat.extraSent")
+                        : extraPhase === "missing-credentials"
+                          ? t("chat.extraMissing")
+                          : extraPhase === "query-error"
+                            ? (extraNote.trim()
+                              ? `Extra · ${extraNote.trim().replace(/\s+/g, " ").slice(0, 36)}`
+                              : t("chat.extraError"))
+                            : t("chat.extra")}
+                </button>
+                {extraOn && extraLogOpen && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      bottom: "calc(100% + 8px)",
+                      zIndex: 40,
+                      width: 280,
+                      maxHeight: 220,
+                      overflow: "auto",
+                      background: "var(--bg)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                      padding: 8,
+                      fontSize: 12,
+                      color: "var(--text)",
+                    }}
+                  >
+                    <div style={{ color: "var(--text-dim)", marginBottom: 6 }}>
+                      {[extraProject, extraWatching.join(" "), extraNote].filter(Boolean).join(" · ")}
+                    </div>
+                    {extraRounds.length === 0 ? (
+                      <div style={{ color: "var(--text-dim)" }}>{t("chat.extraEmpty")}</div>
+                    ) : extraRounds.map((round, index) => (
+                      <div key={`${round.sentAt}-${index}`} style={{ marginBottom: 4, fontFamily: "var(--font-mono)" }}>
+                        {(round.sentAt || "").slice(0, 16).replace("T", " ")} {round.taskIds.join(", ")} {round.ended} {t("chat.extraSentRow")}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtraLogOpen(false);
+                        onExtraToggle(false);
+                      }}
+                      style={{
+                        marginTop: 8,
+                        background: "none",
+                        border: "1px solid var(--border)",
+                        borderRadius: 6,
+                        padding: "4px 8px",
+                        color: "var(--text)",
+                        cursor: "pointer",
+                        fontSize: 12,
+                      }}
+                    >
+                      {t("chat.extraClose")}
+                    </button>
+                  </div>
+                )}
+              </span>
             )}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (

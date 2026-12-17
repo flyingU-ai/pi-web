@@ -240,6 +240,25 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
+type ExtraRoundView = { taskIds: string[]; sentAt: string; ended: string };
+
+function extraStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function extraRoundsOf(value: unknown): ExtraRoundView[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as { taskIds?: unknown; sentAt?: unknown; ended?: unknown };
+    return [{
+      taskIds: extraStringList(row.taskIds),
+      sentAt: typeof row.sentAt === "string" ? row.sentAt : "",
+      ended: typeof row.ended === "string" ? row.ended : "",
+    }];
+  });
+}
+
 export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const [sessionPair, setSessionPair] = useState<SessionPair | null>(null);
@@ -280,8 +299,20 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const [extraOn, setExtraOn] = useState(false);
   const [extraPhase, setExtraPhase] = useState("off");
   const [extraNote, setExtraNote] = useState("");
+  const [extraProject, setExtraProject] = useState("");
+  const [extraWatching, setExtraWatching] = useState<string[]>([]);
+  const [extraRounds, setExtraRounds] = useState<ExtraRoundView[]>([]);
   const extraOnRef = useRef(false);
   extraOnRef.current = extraOn;
+  const applyExtraView = useCallback((data: { on?: boolean; phase?: string; note?: string; project?: string; watching?: unknown; rounds?: unknown }) => {
+    setExtraOn(Boolean(data.on));
+    extraOnRef.current = Boolean(data.on);
+    setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
+    setExtraNote(typeof data.note === "string" ? data.note : "");
+    setExtraProject(typeof data.project === "string" ? data.project : "");
+    setExtraWatching(extraStringList(data.watching));
+    setExtraRounds(extraRoundsOf(data.rounds));
+  }, []);
 
   const {
     loading, error, messages, activeToolResults, toolStartedAt, entryIds, historyCursor, hasEarlierMessages, streamState,
@@ -325,12 +356,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const refreshExtra = useCallback(async (sessionId: string) => {
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/extra`, adminFetchInit());
     if (!response.ok) return;
-    const data = await response.json() as { on?: boolean; phase?: string; note?: string };
-    setExtraOn(Boolean(data.on));
-    extraOnRef.current = Boolean(data.on);
-    setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
-    setExtraNote(typeof data.note === "string" ? data.note : "");
-  }, []);
+    applyExtraView(await response.json());
+  }, [applyExtraView]);
   useEffect(() => {
     const sessionId = session?.id;
     if (!sessionId) return;
@@ -343,16 +370,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       .then((data) => {
         if (!data || cancel) return;
         if (!data.on && extraOnRef.current) return;
-        setExtraOn(Boolean(data.on));
-        extraOnRef.current = Boolean(data.on);
-        setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
-        setExtraNote(typeof data.note === "string" ? data.note : "");
+        applyExtraView(data);
       })
       .catch(() => undefined);
     return () => {
       cancel = true;
     };
-  }, [session?.id]);
+  }, [applyExtraView, session?.id]);
   const wasSessionBusyRef = useRef(false);
   useEffect(() => {
     const sessionId = session?.id;
@@ -374,16 +398,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         body: JSON.stringify({ on }),
       }));
       if (!response.ok) throw new Error(String(response.status));
-      const data = await response.json() as { on?: boolean; phase?: string; note?: string };
-      setExtraOn(Boolean(data.on));
-      extraOnRef.current = Boolean(data.on);
-      setExtraPhase(typeof data.phase === "string" ? data.phase : "off");
-      setExtraNote(typeof data.note === "string" ? data.note : "");
+      applyExtraView(await response.json());
     } catch {
       extraOnRef.current = previous;
       setExtraOn(previous);
     }
-  }, [session?.id]);
+  }, [applyExtraView, session?.id]);
   useEffect(() => {
     if (!isNew || !newSessionCwd) return;
     void ensureNewSession();
@@ -1195,6 +1215,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       extraOn={extraOn}
       extraPhase={extraPhase}
       extraNote={extraNote}
+      extraProject={extraProject}
+      extraWatching={extraWatching}
+      extraRounds={extraRounds}
       onExtraToggle={(on) => { void toggleExtra(on); }}
     />
   );
