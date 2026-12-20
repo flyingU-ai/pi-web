@@ -242,6 +242,14 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 
 type ExtraRoundView = { taskIds: string[]; sentAt: string; ended: string };
 type PlanSlotView = { id: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" };
+type UltraLimitsView = {
+  maxConcurrent: number;
+  localMaxConcurrent: number;
+  maxSubagents: number;
+  maxDepth: number;
+  tokenBudget: number;
+  subagentMaxTurns: number;
+};
 
 function extraStringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
@@ -315,6 +323,19 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     setExtraRounds(extraRoundsOf(data.rounds));
   }, []);
 
+  const [ultraOn, setUltraOn] = useState(false);
+  const [ultraAvailable, setUltraAvailable] = useState(true);
+  const [ultraLimits, setUltraLimits] = useState<UltraLimitsView | null>(null);
+  const ultraOnRef = useRef(false);
+  ultraOnRef.current = ultraOn;
+  const applyUltraView = useCallback((data: { on?: boolean; available?: boolean; limits?: UltraLimitsView | null }) => {
+    const next = Boolean(data.on);
+    ultraOnRef.current = next;
+    setUltraOn(next);
+    if (typeof data.available === "boolean") setUltraAvailable(data.available);
+    if (data.limits && typeof data.limits === "object") setUltraLimits(data.limits);
+  }, []);
+
   const {
     loading, error, messages, activeToolResults, toolStartedAt, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
@@ -345,6 +366,17 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
     beforeUserPrompt: async (sid) => {
+      if (ultraOnRef.current) {
+        try {
+          await fetch(`/api/sessions/${encodeURIComponent(sid)}/ultra`, adminFetchInit({
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ on: true }),
+          }));
+        } catch {
+          // Ultra persistence must not block an ordinary send.
+        }
+      }
       if (!extraOnRef.current) return;
       await fetch(`/api/sessions/${encodeURIComponent(sid)}/extra`, adminFetchInit({
         method: "POST",
@@ -481,6 +513,53 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     }));
     if (response.ok) applyPlanView(await response.json());
   }, [applyPlanView, session?.id]);
+
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (!sessionId) {
+      ultraOnRef.current = false;
+      setUltraOn(false);
+      return;
+    }
+    let cancel = false;
+    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/ultra`, adminFetchInit())
+      .then(async (response) => (response.ok && !cancel ? response.json() : null))
+      .then((data) => {
+        if (!data || cancel) return;
+        applyUltraView(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [applyUltraView, session?.id]);
+  const ultraSessionId = useCallback(async () => {
+    if (session?.id) return session.id;
+    return (await ensureNewSession()) ?? null;
+  }, [ensureNewSession, session?.id]);
+  const toggleUltra = useCallback(async (on: boolean) => {
+    const previous = ultraOnRef.current;
+    ultraOnRef.current = on;
+    setUltraOn(on);
+    const sessionId = await ultraSessionId();
+    if (!sessionId) {
+      ultraOnRef.current = previous;
+      setUltraOn(previous);
+      return;
+    }
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/ultra`, adminFetchInit({
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ on }),
+      }));
+      if (!response.ok) throw new Error(String(response.status));
+      applyUltraView(await response.json());
+    } catch {
+      ultraOnRef.current = previous;
+      setUltraOn(previous);
+    }
+  }, [applyUltraView, ultraSessionId]);
 
   useEffect(() => {
     if (!isNew || !newSessionCwd) return;
@@ -1302,6 +1381,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       onPlanToggle={(on) => { void togglePlan(on); }}
       onPlanAdd={addPlan}
       onPlanRemove={(id) => { void removePlan(id); }}
+      ultraOn={ultraOn}
+      ultraAvailable={ultraAvailable}
+      ultraLimits={ultraLimits}
+      onUltraToggle={(on) => { void toggleUltra(on); }}
     />
   );
 

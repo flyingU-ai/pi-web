@@ -110,6 +110,17 @@ interface Props {
   onPlanToggle?: (on: boolean) => void;
   onPlanAdd?: (text: string, at: string) => Promise<string | null>;
   onPlanRemove?: (id: string) => void;
+  ultraOn?: boolean;
+  ultraAvailable?: boolean;
+  ultraLimits?: {
+    maxConcurrent: number;
+    localMaxConcurrent: number;
+    maxSubagents: number;
+    maxDepth: number;
+    tokenBudget: number;
+    subagentMaxTurns: number;
+  } | null;
+  onUltraToggle?: (on: boolean) => void;
 }
 
 export interface ChatInputHandle {
@@ -635,6 +646,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onPlanToggle,
   onPlanAdd,
   onPlanRemove,
+  ultraOn = false,
+  ultraAvailable = true,
+  ultraLimits = null,
+  onUltraToggle,
 }: Props, ref) {
   const { t } = useI18n();
   const [extraLogOpen, setExtraLogOpen] = useState(false);
@@ -1069,6 +1084,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [value, attachedImages, isStreaming, planOn, onPlanAdd, planWhen, t, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
   const planReady = planOn && !isStreaming;
   const canSubmit = planReady ? Boolean(value.trim()) : Boolean(value.trim() || attachedImages.length);
+  const ultraTitle = !ultraAvailable
+    ? t("chat.ultraUnavailable")
+    : ultraOn
+      ? t("chat.ultraHintOn", {
+          concurrent: ultraLimits?.maxConcurrent ?? 3,
+          local: ultraLimits?.localMaxConcurrent ?? 1,
+          maxSubagents: ultraLimits?.maxSubagents ?? 6,
+          maxDepth: ultraLimits?.maxDepth ?? 1,
+          budget: formatTokenCount(ultraLimits?.tokenBudget ?? 2_000_000),
+        })
+      : t("chat.ultraHintOff");
 
   const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -2583,6 +2609,43 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   </div>
                 )}
               </span>
+            )}
+            {onUltraToggle && (
+              <button
+                type="button"
+                aria-pressed={ultraOn}
+                disabled={!ultraAvailable}
+                title={ultraTitle}
+                onClick={() => onUltraToggle(!ultraOn)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  height: 32,
+                  padding: "0 8px",
+                  borderRadius: 9,
+                  border: ultraOn
+                    ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)"
+                    : "1px solid transparent",
+                  background: ultraOn
+                    ? "color-mix(in srgb, var(--accent) 16%, transparent)"
+                    : "none",
+                  color: !ultraAvailable
+                    ? "var(--text-dim)"
+                    : ultraOn
+                      ? "var(--accent)"
+                      : "var(--text-muted)",
+                  cursor: ultraAvailable ? "pointer" : "not-allowed",
+                  opacity: ultraAvailable ? 1 : 0.5,
+                  fontSize: 12,
+                  fontWeight: 650,
+                  letterSpacing: "0.04em",
+                  flexShrink: 0,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {t("chat.ultra")}
+              </button>
             )}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (

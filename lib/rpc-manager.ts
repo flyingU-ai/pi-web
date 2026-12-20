@@ -50,6 +50,8 @@ import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { createUltraExtension } from "./ultra-extension";
+import { readUltraLimits } from "./ultra-mode";
 import { createPiWebBuiltinExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
@@ -2438,6 +2440,21 @@ export async function startRpcSession(
     // after the session is created, so the getter is filled in below.
     const exactSystemPromptRef: { current?: () => string } = {};
     const exactSystemPromptExtension = createExactSystemPromptExtension(() => exactSystemPromptRef.current?.());
+    const ultraWrapperRef: { current?: AgentSessionWrapper } = {};
+    const ultraExtension = createUltraExtension({
+      getSessionFile: () => sessionManager.getSessionFile() ?? "",
+      getSessionId: () => sessionManager.getSessionId(),
+      getParentTokens: () => {
+        try {
+          const stats = ultraWrapperRef.current?.inner.getSessionStats() as { tokens?: { total?: number } } | undefined;
+          return stats?.tokens?.total ?? 0;
+        } catch {
+          return 0;
+        }
+      },
+      getProviderId: () => ultraWrapperRef.current?.inner.model?.provider,
+      readLimits: () => readUltraLimits(),
+    });
     // codemode, tool-search, and mcp, as the pi CLI loads them, and the host that decides
     // which MCP servers the session connects (ADR 0006).
     const builtins = subagentResources || chatOnly
@@ -2488,6 +2505,7 @@ export async function startRpcSession(
                 () => listSubagentProfiles(sessionCwd),
                 isBuiltInSubagentsEnabled,
               ),
+              ultraExtension,
             ],
             extensionsOverride: (base) => preferUserBashExtension(preferPiWebSubagentExtension(base)),
           },
@@ -2589,6 +2607,7 @@ export async function startRpcSession(
       suppressCompletionNotifications: Boolean(subagentResources),
       ...(builtins?.mcpHost ? { mcpHost: builtins.mcpHost } : {}),
     });
+    ultraWrapperRef.current = wrapper;
     const realSessionId = inner.sessionId as string;
     registerRpcWrapper(wrapper);
 

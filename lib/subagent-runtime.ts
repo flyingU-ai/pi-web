@@ -45,6 +45,14 @@ import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-sett
 import { SubagentQueue } from "./subagent-queue";
 import { addWorktree, removeWorktree } from "./worktree";
 import { randomUUID } from "node:crypto";
+import { readUltraLimits, readUltraOn, ultraConcurrencyForProvider, type UltraLimits } from "./ultra-mode";
+import {
+  commitUltraSpawn,
+  recordUltraChildToken,
+  releaseUltraSpawn,
+  reserveUltraSpawn,
+  ultraTaskSnapshot,
+} from "./ultra-guard";
 
 interface HostSession {
   readonly inner: AgentSessionLike;
@@ -115,6 +123,16 @@ function turnLimitError(turnLimit: number, undelivered: readonly string[]): stri
   const error = `Subagent reached its turn limit (${turnLimit}) without completing the task.`;
   if (undelivered.length === 0) return error;
   return `${error} These queued messages were not delivered:\n${undelivered.map((text) => `- ${text}`).join("\n")}`;
+}
+
+function safeSessionTokens(inner: AgentSessionLike | undefined): number {
+  try {
+    const stats = inner?.getSessionStats() as { tokens?: { total?: number } } | undefined;
+    const total = stats?.tokens?.total;
+    return typeof total === "number" && Number.isFinite(total) ? total : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function getSubagentRuns(): Map<string, StoredSubagentExecution> {
@@ -210,6 +228,36 @@ async function cleanupWorktree(
 export function createSubagentController(
   dependencies: SubagentRuntimeDependencies,
 ): SubagentController {
+  function parentProviderId(parent: HostSession): string | undefined {
+    return (parent.inner.model as { provider?: string } | undefined)?.provider;
+  }
+
+  function reserveUltraForParent(
+    parentSessionId: string,
+    parent: HostSession,
+  ):
+    | { ultraOn: false }
+    | { ultraOn: true; limits: UltraLimits; reservationId: string } {
+    if (!readUltraOn(parent.sessionFile, parentSessionId)) return { ultraOn: false };
+    const limits = readUltraLimits();
+    const parentRun = readSubagentRun(
+      parent.inner.sessionManager.getEntries() as unknown as SessionEntry[],
+      parentSessionId,
+      parent.sessionFile,
+    );
+    if (parentRun) {
+      throw new Error("Ultra max depth is 1: subagents cannot create nested subagents.");
+    }
+    const snapshot = ultraTaskSnapshot(
+      parentSessionId,
+      safeSessionTokens(parent.inner),
+      (childSessionId) => safeSessionTokens(dependencies.getSession(childSessionId)?.inner),
+    );
+    const reservation = reserveUltraSpawn(parentSessionId, limits, snapshot);
+    if (!reservation.ok) throw new Error(reservation.reason);
+    return { ultraOn: true, limits, reservationId: reservation.reservationId };
+  }
+
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;
     if (!enabled()) throw new Error("Pi Web built-in sub-agents are disabled");
@@ -219,9 +267,19 @@ export function createSubagentController(
     if (!parent.sessionFile) throw new Error("Parent session must be persisted before starting a subagent");
 
     let isolatedWorktree: { path: string; branch: string } | undefined;
+    let ultraReservationId: string | undefined;
     try {
       const profile = resolveSubagentProfile(parent.cwd, request.profile);
       if (!profile) throw new Error(`Unknown or disabled subagent profile: ${request.profile}`);
+
+      const parentProvider = parentProviderId(parent);
+      const ultra = reserveUltraForParent(parentSessionId, parent);
+      ultraReservationId = ultra.ultraOn ? ultra.reservationId : undefined;
+      const ultraOn = ultra.ultraOn;
+      const ultraLimits = ultra.ultraOn ? ultra.limits : undefined;
+      const concurrency = ultraOn && ultraLimits
+        ? ultraConcurrencyForProvider(ultraLimits, parentProvider)
+        : readSubagentSettings().maxConcurrent;
 
       const runInBackground = request.runInBackground ?? profile.runInBackground;
       const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
@@ -230,7 +288,8 @@ export function createSubagentController(
       }
       const childCwd = isolatedWorktree?.path ?? parent.cwd;
       const inheritContext = request.inheritContext ?? profile.inheritContext;
-      const maxTurns = request.maxTurns ?? profile.maxTurns;
+      const maxTurns = request.maxTurns ?? profile.maxTurns
+        ?? (ultraOn && ultraLimits ? ultraLimits.subagentMaxTurns : undefined);
       if (maxTurns !== undefined && (!Number.isFinite(maxTurns) || maxTurns < 0)) {
         throw new Error("max_turns must be a non-negative number");
       }
@@ -356,6 +415,10 @@ export function createSubagentController(
           : {}),
         chatOnly,
       });
+      if (ultraReservationId) {
+        commitUltraSpawn(parentSessionId, ultraReservationId, inner.sessionId);
+        ultraReservationId = undefined;
+      }
 
       const initialRun: SubagentRunInfo = {
         sessionId: inner.sessionId,
@@ -480,6 +543,9 @@ export function createSubagentController(
           request.signal?.removeEventListener("abort", handleParentAbort);
         }
 
+        if (ultraOn) {
+          recordUltraChildToken(parentSessionId, initialRun.sessionId, safeSessionTokens(inner));
+        }
         const cleanupError = await cleanupWorktree(parent.cwd, isolatedWorktree);
         if (cleanupError) result = { ...result, worktreeCleanupError: cleanupError };
         const persisted: SubagentResultMetadata = {
@@ -512,7 +578,7 @@ export function createSubagentController(
       };
       const queued = getSubagentQueue().enqueue(
         parentSessionId,
-        readSubagentSettings().maxConcurrent,
+        concurrency,
         execute,
         (state) => {
           if (state === "queued") {
@@ -531,6 +597,7 @@ export function createSubagentController(
 
       return { run: stored.run, completion: stored.completion };
     } catch (error) {
+      if (ultraReservationId) releaseUltraSpawn(parentSessionId, ultraReservationId);
       if (isolatedWorktree) {
         try { await removeWorktree(parent.cwd, isolatedWorktree.path); } catch { /* preserve setup failure and avoid force deletion */ }
       }
@@ -554,6 +621,14 @@ export function createSubagentController(
     if (!wrapper?.isAlive()) wrapper = await dependencies.reopenSession(request.sessionId, sessionPath);
     if (!wrapper.isAlive()) throw new Error("Subagent session is no longer available");
     if (wrapper.isRunning()) throw new Error("Subagent is already running");
+
+    const parentProvider = parentProviderId(parent);
+    const ultra = reserveUltraForParent(parentSessionId, parent);
+    if (ultra.ultraOn) commitUltraSpawn(parentSessionId, ultra.reservationId, request.sessionId);
+    const ultraOn = ultra.ultraOn;
+    const concurrency = ultra.ultraOn
+      ? ultraConcurrencyForProvider(ultra.limits, parentProvider)
+      : readSubagentSettings().maxConcurrent;
 
     const runInBackground = request.runInBackground ?? existing.runInBackground;
     const initialRun: SubagentRunInfo = {
@@ -618,6 +693,9 @@ export function createSubagentController(
       } finally {
         request.signal?.removeEventListener("abort", handleParentAbort);
       }
+      if (ultraOn) {
+        recordUltraChildToken(parentSessionId, request.sessionId, safeSessionTokens(wrapper!.inner));
+      }
       manager.appendCustomEntry(SUBAGENT_RESULT_TYPE, {
         version: 1,
         status: result.status as "completed" | "failed" | "aborted",
@@ -641,7 +719,7 @@ export function createSubagentController(
       dependencies.invalidateSessionList();
       resolveCompletion(result);
     };
-    const queued = getSubagentQueue().enqueue(parentSessionId, readSubagentSettings().maxConcurrent, execute, (state) => {
+    const queued = getSubagentQueue().enqueue(parentSessionId, concurrency, execute, (state) => {
       if (state === "queued") manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
       stored.run = { ...stored.run, status: state };
       request.onUpdate?.(stored.run);
