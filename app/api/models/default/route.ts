@@ -12,7 +12,8 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { resolveVisibleModels } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { enabledModelsForAdmin } from "@/lib/admin-enabled-models";
+import { enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog, writeAdminDefaultModel } from "@/lib/admin-enabled-models";
+import { createAdminModelRuntime } from "@/lib/model-runtime";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { resolveCurrentAdminAsync } from "@/lib/web-admin-scope";
 
@@ -77,14 +78,18 @@ export async function PUT(req: Request) {
   try {
     const agentDir = getAgentDir();
     const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
+    const admin = await resolveCurrentAdminAsync();
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
+      ...(edit.model ? { modelRuntime: await createAdminModelRuntime() } : {}),
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
     const { settingsManager } = services;
 
-    const shadowed = shadowingProjectKeys(settingsManager, edit);
+    const shadowed = shadowingProjectKeys(settingsManager, {
+      ...(edit.thinkingLevel ? { thinkingLevel: edit.thinkingLevel } : {}),
+    });
     if (shadowed.length > 0) {
       const settingsPath = projectSettingsPath(cwd);
       return Response.json({
@@ -96,19 +101,24 @@ export async function PUT(req: Request) {
     }
 
     if (edit.model) {
-      // Only a model the selector can offer is a default that actually takes
-      // effect: startup falls back to the first scoped model otherwise.
+      // Same catalog the selector uses. A session runtime without this login's
+      // key treats models.json entries such as 1214 as missing.
       const scope = await resolveVisibleModels(
-        withDeferredProviderModels(services.modelRuntime),
-        enabledModelsForAdmin(settingsManager, await resolveCurrentAdminAsync()),
+        withStoredProviderCatalog(
+          withDeferredProviderModels(services.modelRuntime),
+          readAdminCredentialProviders(admin),
+        ),
+        enabledModelsForAdmin(settingsManager, admin),
       );
       const { provider, modelId } = edit.model;
       if (!scope.visible.some((model) => model.provider === provider && model.id === modelId)) {
         return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
       }
+      // One login's star. The shared settings.json default stays the lab Qwen.
+      writeAdminDefaultModel(admin, { provider, modelId });
     }
 
-    await writeDefaultPreferences(settingsManager, edit);
+    if (edit.thinkingLevel) await writeDefaultPreferences(settingsManager, { thinkingLevel: edit.thinkingLevel });
     invalidateModelsCache();
     return Response.json({
       ok: true,

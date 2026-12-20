@@ -241,6 +241,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 }
 
 type ExtraRoundView = { taskIds: string[]; sentAt: string; ended: string };
+type PlanSlotView = { id: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" };
 
 function extraStringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
@@ -404,6 +405,83 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       setExtraOn(previous);
     }
   }, [applyExtraView, session?.id]);
+
+  const [planOn, setPlanOn] = useState(false);
+  const [planSlots, setPlanSlots] = useState<PlanSlotView[]>([]);
+  const applyPlanView = useCallback((data: { on?: boolean; slots?: PlanSlotView[] }) => {
+    setPlanOn(Boolean(data.on));
+    setPlanSlots(Array.isArray(data.slots) ? data.slots : []);
+  }, []);
+  const refreshPlan = useCallback(async (sessionId: string) => {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit());
+    if (!response.ok) return;
+    applyPlanView(await response.json());
+  }, [applyPlanView]);
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (!sessionId) return;
+    let cancel = false;
+    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit())
+      .then(async (response) => (response.ok && !cancel ? response.json() : null))
+      .then((data) => {
+        if (!data || cancel) return;
+        applyPlanView(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [applyPlanView, session?.id]);
+  const planWasBusyRef = useRef(false);
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (planWasBusyRef.current && !sessionBusy && sessionId && planOn) void refreshPlan(sessionId);
+    planWasBusyRef.current = sessionBusy;
+  }, [planOn, refreshPlan, session?.id, sessionBusy]);
+  const planSessionId = useCallback(async () => {
+    if (session?.id) return session.id;
+    return (await ensureNewSession()) ?? null;
+  }, [ensureNewSession, session?.id]);
+  const togglePlan = useCallback(async (on: boolean) => {
+    setPlanOn(on);
+    const sessionId = await planSessionId();
+    if (!sessionId) return;
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ on }),
+      }));
+      if (!response.ok) throw new Error(String(response.status));
+      applyPlanView(await response.json());
+    } catch {
+      setPlanOn(!on);
+    }
+  }, [applyPlanView, planSessionId]);
+  const addPlan = useCallback(async (text: string, at: string) => {
+    const sessionId = await planSessionId();
+    if (!sessionId || !at) return "time";
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: true, add: { text, at } }),
+    }));
+    const data = await response.json().catch(() => null) as { error?: string; on?: boolean; slots?: PlanSlotView[] } | null;
+    if (!response.ok) return data?.error || "time";
+    if (data) applyPlanView(data);
+    return null;
+  }, [applyPlanView, planSessionId]);
+  const removePlan = useCallback(async (id: string) => {
+    const sessionId = session?.id;
+    if (!sessionId) return;
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ remove: id }),
+    }));
+    if (response.ok) applyPlanView(await response.json());
+  }, [applyPlanView, session?.id]);
+
   useEffect(() => {
     if (!isNew || !newSessionCwd) return;
     void ensureNewSession();
@@ -1219,6 +1297,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       extraWatching={extraWatching}
       extraRounds={extraRounds}
       onExtraToggle={(on) => { void toggleExtra(on); }}
+      planOn={planOn}
+      planSlots={planSlots}
+      onPlanToggle={(on) => { void togglePlan(on); }}
+      onPlanAdd={addPlan}
+      onPlanRemove={(id) => { void removePlan(id); }}
     />
   );
 

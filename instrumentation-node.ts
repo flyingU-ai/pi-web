@@ -6,6 +6,9 @@ export function registerNodeInstrumentation(): void {
   void import("@/lib/extra-runner").then((extra) => extra.resumeExtraLoops()).catch((error) => {
     console.error("[pi-web] extra resume failed:", error instanceof Error ? error.message : error);
   });
+  void import("@/lib/plan-runner").then((plan) => plan.resumePlanLoops()).catch((error) => {
+    console.error("[pi-web] plan resume failed:", error instanceof Error ? error.message : error);
+  });
 
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when

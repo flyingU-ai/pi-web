@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, type Dirent } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { lexicalAdminCodePath } from "./admin-path-gate";
 import {
@@ -263,27 +263,36 @@ export function applyExtraSwitch(sessionFile: string, sessionId: string, on: boo
   return next;
 }
 
-function walkExtraFiles(dir: string, depth: number, out: string[]): void {
-  if (depth > 4) return;
-  let entries: string[] = [];
+function collectExtraFiles(dir: string, depth: number, out: string[]): void {
+  if (depth > 2) return;
+  let entries: Dirent[] = [];
   try {
-    entries = readdirSync(dir);
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
-  for (const name of entries) {
-    const path = join(dir, name);
-    let isDir = false;
-    try {
-      isDir = statSync(path).isDirectory();
-    } catch {
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectExtraFiles(path, depth + 1, out);
       continue;
     }
-    if (isDir) {
-      walkExtraFiles(path, depth + 1, out);
-      continue;
-    }
-    if (name.endsWith(".jsonl.extra.json")) out.push(path);
+    if (entry.isFile() && entry.name.endsWith(".jsonl.extra.json")) out.push(path);
+  }
+}
+
+/** Session records live in `<sessions>/<login>/pi`. Do not follow links into terminal data or skills. */
+function walkExtraFiles(root: string, out: string[]): void {
+  let entries: Dirent[] = [];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    collectExtraFiles(join(root, entry.name, "pi"), 0, out);
   }
 }
 
@@ -293,7 +302,7 @@ export function resumeExtraLoops(): void {
   resumed = true;
   const root = sessionsStoreRoot();
   const files: string[] = [];
-  if (fileIsUnder(root, root)) walkExtraFiles(root, 0, files);
+  if (fileIsUnder(root, root)) walkExtraFiles(root, files);
   for (const extraFile of files) {
     if (!extraFile.endsWith(".jsonl.extra.json")) continue;
     const sessionFile = extraFile.slice(0, -".extra.json".length);

@@ -28,6 +28,7 @@ import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ImagePreview } from "./ImagePreview";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useEnterSendMode } from "@/hooks/useEnterSendMode";
+import { PlanBar, planErrorText, shanghaiInstant, shanghaiNextHour } from "@/components/PlanClock";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
@@ -104,6 +105,11 @@ interface Props {
   extraWatching?: string[];
   extraRounds?: { taskIds: string[]; sentAt: string; ended: string }[];
   onExtraToggle?: (on: boolean) => void;
+  planOn?: boolean;
+  planSlots?: { id: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" }[];
+  onPlanToggle?: (on: boolean) => void;
+  onPlanAdd?: (text: string, at: string) => Promise<string | null>;
+  onPlanRemove?: (id: string) => void;
 }
 
 export interface ChatInputHandle {
@@ -624,12 +630,22 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   extraWatching = [],
   extraRounds = [],
   onExtraToggle,
+  planOn = false,
+  planSlots = [],
+  onPlanToggle,
+  onPlanAdd,
+  onPlanRemove,
 }: Props, ref) {
   const { t } = useI18n();
   const [extraLogOpen, setExtraLogOpen] = useState(false);
+  const [planWhen, setPlanWhen] = useState(shanghaiNextHour);
+  const [planError, setPlanError] = useState("");
   useEffect(() => {
     if (!extraOn) setExtraLogOpen(false);
   }, [extraOn]);
+  useEffect(() => {
+    if (!planOn) setPlanError("");
+  }, [planOn]);
   const { fontSize } = useChatAppearance();
   const isMobile = useIsMobile();
   const enterSendMode = useEnterSendMode();
@@ -1031,6 +1047,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const handleSend = useCallback(async () => {
     const msg = value.trim();
+    if (planOn && onPlanAdd && !isStreaming) {
+      if (!msg) return;
+      onAudioUnlock?.();
+      const code = await onPlanAdd(msg, shanghaiInstant(planWhen.date, planWhen.time));
+      if (code) {
+        setPlanError(planErrorText(t, code));
+        return;
+      }
+      setPlanError("");
+      clearInput();
+      return;
+    }
     if (!msg && !attachedImages.length) return;
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
@@ -1038,7 +1066,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (isStreaming) return;
     clearInput();
     onSend(msg, attachedImages.length ? attachedImages : undefined);
-  }, [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [value, attachedImages, isStreaming, planOn, onPlanAdd, planWhen, t, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  const planReady = planOn && !isStreaming;
+  const canSubmit = planReady ? Boolean(value.trim()) : Boolean(value.trim() || attachedImages.length);
 
   const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -2346,24 +2376,24 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           ) : (
             <button
               onClick={handleSend}
-              disabled={!value.trim() && !attachedImages.length}
-              title={t("chat.send")}
-              aria-label={t("chat.send")}
+              disabled={planReady ? !value.trim() : !value.trim() && !attachedImages.length}
+              title={planReady ? t("chat.planHint") : t("chat.send")}
+              aria-label={planReady ? t("chat.planAdd") : t("chat.send")}
               style={{
                 flexShrink: 0,
                 alignSelf: "flex-end",
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                // Mobile: icon-only so the placeholder and draft keep the width.
-                ...(isMobile ? { width: 36, height: 36, padding: 0 } : { padding: "7px 14px" }),
-                background: (value.trim() || attachedImages.length) ? "var(--accent)" : "var(--bg-panel)",
+                // Mobile stays icon-only for a normal send. Save keeps its label.
+                ...(isMobile && !planReady ? { width: 36, height: 36, padding: 0 } : { padding: "7px 14px" }),
+                background: canSubmit ? "var(--accent)" : "var(--bg-panel)",
                 border: "none",
                 borderRadius: 8,
-                color: (value.trim() || attachedImages.length) ? "var(--accent-contrast)" : "var(--text-dim)",
-                cursor: (value.trim() || attachedImages.length) ? "pointer" : "not-allowed",
+                color: canSubmit ? "var(--accent-contrast)" : "var(--text-dim)",
+                cursor: canSubmit ? "pointer" : "not-allowed",
                 fontSize: 13,
                 fontWeight: 600,
                 letterSpacing: "-0.01em",
-                boxShadow: (value.trim() || attachedImages.length) ? "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)" : "none",
+                boxShadow: canSubmit ? "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)" : "none",
                 transition: "background 0.15s, box-shadow 0.15s",
               }}
             >
@@ -2371,11 +2401,25 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <line x1="2" y1="7" x2="11" y2="7" />
                 <polyline points="7.5 3 12 7 7.5 11" />
               </svg>
-              {!isMobile && t("chat.send")}
+              {(!isMobile || planReady) && (planReady ? t("chat.planAdd") : t("chat.send"))}
             </button>
           )}
           </div>
         </div>
+
+        {planOn && onPlanToggle && onPlanRemove && (
+          <PlanBar
+            date={planWhen.date}
+            time={planWhen.time}
+            onDate={(date) => { setPlanWhen((current) => ({ ...current, date })); setPlanError(""); }}
+            onTime={(time) => { setPlanWhen((current) => ({ ...current, time })); setPlanError(""); }}
+            onTurnOff={() => onPlanToggle(false)}
+            slots={planSlots}
+            onRemove={onPlanRemove}
+            error={planError}
+            extraOn={extraOn}
+          />
+        )}
 
         {/* Bash mode status label */}
         {bashMode && (
@@ -2423,6 +2467,31 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
+            {onPlanToggle && onPlanAdd && onPlanRemove && (
+              <button
+                type="button"
+                aria-pressed={planOn}
+                title={planOn ? t("chat.planHint") : t("chat.planHintOff")}
+                onClick={() => onPlanToggle(!planOn)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  height: 28,
+                  padding: "0 8px",
+                  borderRadius: 8,
+                  border: planOn ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)" : "1px solid transparent",
+                  background: planOn ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "none",
+                  color: planOn ? "var(--accent)" : "var(--text-muted)",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontWeight: 650,
+                  letterSpacing: "0.04em",
+                  flexShrink: 0,
+                }}
+              >
+                {t("chat.plan")}
+              </button>
+            )}
             {onExtraToggle && (
               <span style={{ position: "relative", flexShrink: 0 }}>
                 <button

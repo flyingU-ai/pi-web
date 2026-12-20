@@ -24,6 +24,49 @@ export function adminEnabledModelsPath(admin: string): string {
   return join(sessionsStoreRoot(), name, "enabled-models.json");
 }
 
+export interface AdminDefaultModel {
+  provider: string;
+  modelId: string;
+}
+
+/** This login's starred default. The shared settings.json default stays untouched. */
+export function adminDefaultModelPath(admin: string): string {
+  const name = sanitizeWebAdmin(admin);
+  if (!name || isBlockedAdminLeaf(name)) return "";
+  return join(sessionsStoreRoot(), name, "default-model.json");
+}
+
+export function readAdminDefaultModel(admin: string): AdminDefaultModel | undefined {
+  const path = adminDefaultModelPath(admin);
+  if (!path || !existsSync(path)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isRecord(parsed) || typeof parsed.provider !== "string" || typeof parsed.modelId !== "string") return undefined;
+    if (!parsed.provider || !parsed.modelId) return undefined;
+    return { provider: parsed.provider, modelId: parsed.modelId };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeAdminDefaultModel(admin: string, model: AdminDefaultModel): void {
+  const path = adminDefaultModelPath(admin);
+  if (!path) throw new Error("admin required");
+  const dir = dirname(path);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writePrivateFileAtomicSync(path, JSON.stringify(model, null, 2));
+}
+
+/** The starred model when this login can still see it. Otherwise the caller keeps the shared default. */
+export function adminDefaultIfVisible(
+  admin: string,
+  visible: readonly { provider: string; id: string }[],
+): AdminDefaultModel | undefined {
+  const saved = readAdminDefaultModel(admin);
+  if (!saved) return undefined;
+  return visible.some((model) => model.provider === saved.provider && model.id === saved.modelId) ? saved : undefined;
+}
+
 /** Undefined when this admin has not toggled yet and still follows the shared list. */
 export function readAdminEnabledModels(admin: string): string[] | undefined {
   const path = adminEnabledModelsPath(admin);

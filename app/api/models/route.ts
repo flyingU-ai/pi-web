@@ -12,7 +12,7 @@ import { resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { rememberProviderModels, withDeferredProviderModels } from "@/lib/deferred-provider-models";
-import { enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog } from "@/lib/admin-enabled-models";
+import { adminDefaultIfVisible, enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog } from "@/lib/admin-enabled-models";
 import { createAdminModelRuntime } from "@/lib/model-runtime";
 import { resolveCurrentAdminAsync } from "@/lib/web-admin-scope";
 import { envThinkingLevel } from "@/lib/thinking-level-env";
@@ -85,6 +85,8 @@ async function loadModels(cwd: string, admin: string): Promise<ModelsData> {
   if (initial.model) {
     defaultModel = { provider: initial.model.provider, modelId: initial.model.id };
   }
+  const adminDefault = adminDefaultIfVisible(admin, visible);
+  if (adminDefault) defaultModel = adminDefault;
   const defaultThinkingLevel = initial.thinkingLevel
     ?? (initial.model
       ? settings.getModelThinkingLevel(initial.model.provider, initial.model.id)

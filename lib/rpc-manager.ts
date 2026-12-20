@@ -9,7 +9,7 @@ import { validateAgentImages } from "./image-attachments";
 import { invalidateModelsCache } from "./models-cache";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { findDeferredModel, rememberProviderModels } from "./deferred-provider-models";
-import { enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog } from "./admin-enabled-models";
+import { adminDefaultIfVisible, enabledModelsForAdmin, readAdminCredentialProviders, withStoredProviderCatalog } from "./admin-enabled-models";
 import { createAdminModelRuntime } from "./model-runtime";
 import { createAdminPathGateExtension } from "./admin-path-gate";
 import {
@@ -2511,6 +2511,7 @@ export async function startRpcSession(
       : undefined;
     const defaultProvider = services.settingsManager.getDefaultProvider();
     const defaultModelId = services.settingsManager.getDefaultModel();
+    const adminDefault = adminDefaultIfVisible(adminLeaf, scope.visible);
     const branch = sessionManager.getBranch();
     // System messages carry the prompt and tool loadout, not a conversation.
     const hasExistingMessages = branch.some((entry) => entry.type === "message" && entry.message.role !== "system");
@@ -2522,9 +2523,11 @@ export async function startRpcSession(
       : undefined;
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
-        ...(defaultProvider && defaultModelId
-          ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
-          : {}),
+        ...(adminDefault
+          ? { defaultModel: adminDefault }
+          : defaultProvider && defaultModelId
+            ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
+            : {}),
       });
     const startupModel = restoredModel && services.modelRuntime.hasConfiguredAuth(restoredModel.provider)
       ? restoredModel
