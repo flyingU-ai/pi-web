@@ -482,6 +482,18 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       planRevision.current++;
       setPlanView({ ...view, sid });
     }
+    const target = id ? view.slots.find(s => s.id === id) : view.slots.at(-1);
+    if (patch?.titleSource === "fallback" && target?.titleSource === "fallback") {
+      // Saving is complete. A failed suggestion leaves the local summary intact.
+      void (async () => {
+        const result = await post(`${url}/title`, { text: target.text });
+        if (!result.ok) return;
+        const { title } = await result.json();
+        if (!title?.trim()) return;
+        const saved = await post(url, { update: { id: target.id, title, expectedText: target.text, titleSource: "auto" } });
+        if (saved.ok && activePlanId.current === sid) await refreshPlan(sid);
+      })().catch(() => undefined);
+    }
     return null;
   }
   const addPlan = (patch: PlanEditorPatch) => postPlan({ add: patch }, patch);
