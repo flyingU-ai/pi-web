@@ -460,7 +460,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (session?.id) void refreshPlan(session.id);
     return () => { activePlanId.current = undefined; };
   }, [refreshPlan, session?.id]);
-  const nextPlanAt = planOn ? Math.min(...planSlots.filter(s => s.status === "waiting").map(s => Date.parse(s.at))) : Infinity;
+  const nextPlanAt = planSlots.some(s => s.status === "sending") ? 0 : planOn
+    ? Math.min(...planSlots.filter(s => s.status === "waiting").map(s => Date.parse(s.at))) : Infinity;
   useEffect(() => {
     if (!session?.id || !Number.isFinite(nextPlanAt)) return;
     const sid = session.id;
@@ -1368,6 +1369,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       planSlots={planSlots}
       onPlanToggle={on => postPlan({ on })}
       onPlanClear={() => postPlan({ clear: true })}
+      onPlanResolve={(id, attemptId, result) => postPlan({ resolve: { id, attemptId, result } })}
       onPlanAdd={addPlan}
       onPlanUpdate={updatePlan}
       onPlanRemove={id => postPlan({ remove: id })}

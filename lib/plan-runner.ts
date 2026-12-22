@@ -22,7 +22,14 @@ import { getRpcSession, startRpcSession } from "./rpc-manager";
 import { fileIsUnder, sessionsStoreRoot } from "./web-admin-scope";
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const sending = new Set<string>();
+// Next may load the API and scheduler in separate bundles in one process.
+const runtime = globalThis as typeof globalThis & { planSending?: Map<string, string> };
+const sending = runtime.planSending ??= new Map<string, string>();
+
+export function isPlanSending(sessionId: string, attemptId?: string): boolean {
+  return !!attemptId && sending.get(sessionId) === attemptId;
+}
+
 let resumed = false;
 
 const MAX_TIMEOUT_MS = 2_147_000_000;
@@ -32,13 +39,14 @@ function sessionBusy(sessionId: string): boolean {
   return Boolean(live?.isAlive() && live.isRunning());
 }
 
-async function deliver(sessionId: string, file: string, message: string): Promise<void> {
+async function deliver(sessionId: string, file: string, message: string): Promise<"busy" | "sent"> {
   const existing = getRpcSession(sessionId);
   const session = existing?.isAlive()
     ? existing
     : (await startRpcSession(sessionId, file, undefined)).session;
-  if (session.isRunning()) throw new Error("busy");
+  if (session.isRunning()) return "busy";
   await session.send({ type: "prompt", message });
+  return "sent";
 }
 
 function clearTimer(sessionId: string): void {
@@ -57,7 +65,7 @@ function schedule(sessionId: string, file: string, state: PlanState, now = Date.
   if (!next) return;
   const delay = Math.max(0, Math.min(slotDueMs(next) - now, MAX_TIMEOUT_MS));
   const timer = setTimeout(() => {
-    void fire(sessionId, file);
+    void fire(sessionId, file).catch(error => console.error("Plan storage failure", error));
   }, delay);
   timer.unref?.();
   timers.set(sessionId, timer);
@@ -73,37 +81,24 @@ async function fire(sessionId: string, file: string): Promise<void> {
     schedule(sessionId, file, readPlan(file, sessionId));
     return;
   }
-  // Persist other misses now; delivery can yield to edits or a pause.
-  if (state.slots.some((slot, i) => slot.id !== send.id && slot.status !== current.slots[i].status)) {
-    writePlan(file, markSlot(state, send.id, "waiting"));
-  }
-  sending.add(sessionId);
-  let retryLater = false;
-  let result: "sent" | "busy" | "waiting" = "sent";
+  // Commit before even starting RPC. A crash at any later point leaves a
+  // non-runnable record; only this process knows whether it is still live.
+  const attemptId = randomBytes(16).toString("hex");
+  writePlan(file, { ...state, slots: state.slots.map(slot =>
+    slot.id === send.id ? { ...slot, attemptId } : slot) });
+  sending.set(sessionId, attemptId);
   try {
-    await deliver(sessionId, file, send.text);
-  } catch (error) {
-    const busy = error instanceof Error && error.message === "busy";
-    result = busy ? "busy" : "waiting";
+    const result = await deliver(sessionId, file, send.text).catch(() => null);
+    if (!result) return;
+    const latest = readPlan(file, sessionId);
+    const slot = latest.slots.find(item => item.id === send.id);
+    if (slot?.status === "uncertain" && slot.attemptId === attemptId) {
+      writePlan(file, markSlot(latest, send.id, result));
+    }
   } finally {
     sending.delete(sessionId);
+    armPlan(sessionId, file);
   }
-  const latest = readPlan(file, sessionId);
-  const slot = latest.slots.find((item) => item.id === send.id);
-  if (slot?.status === "waiting" && slot.at === send.at && slot.text === send.text) {
-    if (result !== "waiting") writePlan(file, markSlot(latest, send.id, result));
-    else retryLater = latest.on;
-  }
-  if (retryLater) {
-    clearTimer(sessionId);
-    const timer = setTimeout(() => {
-      void fire(sessionId, file);
-    }, 60_000);
-    timer.unref?.();
-    timers.set(sessionId, timer);
-    return;
-  }
-  schedule(sessionId, file, readPlan(file, sessionId));
 }
 
 export function armPlan(sessionId: string, file: string): void {
@@ -126,13 +121,27 @@ export function commandPlan(
     add?: { title?: string; titleSource?: PlanTitleSource; text: string; at: string };
     update?: { id: string } & PlanSlotPatch;
     remove?: string;
+    resolve?: { id: string; attemptId: string; result: "sent" | "missed" };
   },
   now = Date.now(),
 ): PlanState {
   let state = readPlan(file, sessionId);
+  if (command.resolve) {
+    const { id, attemptId, result } = command.resolve;
+    const slot = state.slots.find(item => item.id === id);
+    if (slot?.status !== "uncertain" || !attemptId || slot.attemptId !== attemptId ||
+        isPlanSending(sessionId, attemptId) || (result !== "sent" && result !== "missed")) {
+      throw new Error("changed");
+    }
+    return savePlan(file, markSlot(state, id, result));
+  }
+  // A stale waiting editor must not re-arm an already delivered slot.
+  if (command.update && state.slots.some(s => s.id === command.update?.id && s.status !== "waiting")) {
+    throw new Error("changed");
+  }
   if (command.update?.titleSource === "auto") {
     if (command.on !== undefined || command.clear || command.remove || command.add) throw new Error("auto_patch");
-    // Synchronous compare-and-write; leave existing timers (including retries) alone.
+    // Leave existing timers alone for title-only changes.
     state = updateSlot(state, command.update.id, command.update, now);
     writePlan(file, state);
     return state;
@@ -197,11 +206,15 @@ export function resumePlanLoops(): void {
     if (!planFile.endsWith(".jsonl.plan.json")) continue;
     const sessionFile = planFile.slice(0, -".plan.json".length);
     if (!fileIsUnder(sessionFile, root)) continue;
-    const loaded = readPlan(sessionFile, "");
-    if (!loaded.sessionId) continue;
-    const state = settleOnResume(loaded, now, sessionBusy(loaded.sessionId));
-    const changed = state.slots.some((slot, index) => slot.status !== loaded.slots[index]?.status);
-    if (changed) writePlan(sessionFile, state);
-    if (state.on) armPlan(loaded.sessionId, sessionFile);
+    try {
+      const loaded = readPlan(sessionFile, "");
+      if (!loaded.sessionId) continue;
+      const state = settleOnResume(loaded, now, sessionBusy(loaded.sessionId));
+      const changed = state.slots.some((slot, index) => slot.status !== loaded.slots[index]?.status);
+      if (changed) writePlan(sessionFile, state);
+      if (state.on) schedule(loaded.sessionId, sessionFile, state);
+    } catch (error) {
+      console.error("Plan recovery failed", planFile, (error as NodeJS.ErrnoException).code ?? "invalid plan");
+    }
   }
 }

@@ -10,7 +10,8 @@ export interface PlanSlotView {
   titleSource?: "manual" | "auto" | "fallback";
   text: string;
   at: string;
-  status: "waiting" | "sent" | "missed" | "busy";
+  status: "waiting" | "sent" | "missed" | "busy" | "sending" | "uncertain";
+  attemptId?: string;
 }
 
 export interface PlanEditorPatch {
@@ -108,9 +109,11 @@ export interface PlanActions {
   onPlanToggle?: (on: boolean) => Result;
   onPlanRemove?: (id: string) => Result;
   onPlanClear?: () => Result;
+  onPlanResolve?: (id: string, attemptId: string, result: "sent" | "missed") => Result;
 }
 
-export function PlanBar({ slots, on, extraOn, onPlanAdd, onPlanUpdate, onPlanToggle, onPlanRemove, onPlanClear }: Required<PlanActions> & {
+export function PlanBar({ slots, on, extraOn, onPlanAdd, onPlanUpdate, onPlanToggle, onPlanRemove, onPlanClear, onPlanResolve }:
+  Required<Omit<PlanActions, "onPlanResolve">> & Pick<PlanActions, "onPlanResolve"> & {
   slots: PlanSlotView[]; on: boolean; extraOn?: boolean;
 }) {
   const { t } = useI18n();
@@ -121,7 +124,8 @@ export function PlanBar({ slots, on, extraOn, onPlanAdd, onPlanUpdate, onPlanTog
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const waiting = slots.filter(s => s.status === "waiting").sort((a,b) => Date.parse(a.at) - Date.parse(b.at));
-  const past = slots.filter(s => s.status !== "waiting").reverse();
+  const pending = slots.filter(s => s.status === "sending" || s.status === "uncertain");
+  const past = slots.filter(s => s.status === "sent" || s.status === "missed" || s.status === "busy").reverse();
   const original = draft?.original;
   const editing = original?.status === "waiting";
   function open(slot?: PlanSlotView) {
@@ -170,6 +174,21 @@ export function PlanBar({ slots, on, extraOn, onPlanAdd, onPlanUpdate, onPlanTog
       </>}
       {draft && <button title={t("chat.planSubject")} aria-pressed={rename} onClick={() => setRename(!rename)}><Pencil size={14}/>{t("chat.planSubject")}</button>}
     </div>
+    {pending.map(s => <div key={s.id} role="status">
+      <details>
+        <summary className="pv-warn">{planStatusText(t, s.status)} · {shanghaiClock(s.at)} · {slotTitle(s)}</summary>
+        <div style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{s.text}</div>
+      </details>
+      {!draft && s.status === "uncertain" && onPlanResolve && s.attemptId &&
+        (["sent", "missed"] as const).map(result => {
+          const label = t(result === "sent" ? "chat.planConfirmSent" : "chat.planConfirmMissed");
+          return <button key={result} type="button" onClick={() => {
+            if (window.confirm(`${label}\n${shanghaiClock(s.at)} · ${slotTitle(s)}`)) {
+              void run(() => onPlanResolve(s.id, s.attemptId!, result));
+            }
+          }}>{label}</button>;
+        })}
+    </div>)}
     {draft ? <div className="pv-editor" onKeyDown={e => {
       if (e.nativeEvent.isComposing) return;
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
@@ -209,6 +228,8 @@ export function PlanBar({ slots, on, extraOn, onPlanAdd, onPlanUpdate, onPlanTog
 }
 
 function planStatusText(t: (key: string) => string, status: PlanSlotView["status"]): string {
+  if (status === "sending") return t("chat.planStatus.sending");
+  if (status === "uncertain") return t("chat.planStatus.uncertain");
   if (status === "sent") return t("chat.planStatus.sent");
   if (status === "busy") return t("chat.planStatus.busy");
   if (status === "missed") return t("chat.planStatus.missed");
@@ -216,6 +237,7 @@ function planStatusText(t: (key: string) => string, status: PlanSlotView["status
 }
 
 export function planErrorText(t: (key: string) => string, code: string): string {
+  if (code === "changed") return t("chat.planError.changed");
   if (code === "empty") return t("chat.planError.empty");
   if (code === "long") return t("chat.planError.long");
   if (code === "full") return t("chat.planError.full");

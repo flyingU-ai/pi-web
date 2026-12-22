@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import { ImagePreview } from "./ImagePreview";
+import { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
 import {
   Prism as SyntaxHighlighter,
   createElement as renderSyntaxNode,
@@ -432,7 +433,9 @@ function DiffView({ patch }: { patch: string }) {
   );
 }
 
-function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
+const InsideImageLink = createContext(false);
+
+function ImageViewer({ filePath, cwd, sourceSessionId, onAtMention, watchEnabled = true }: Props) {
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
@@ -523,8 +526,9 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
+          flexWrap: "wrap",
+          gap: "4px 8px",
+          padding: "4px 12px",
           borderBottom: "1px solid var(--border)",
           fontSize: 11,
           color: "var(--text-dim)",
@@ -532,9 +536,25 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
           flexShrink: 0,
         }}
       >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
+        <span
+          style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+          title={filePath}
+        >
           {getRelativeFilePath(filePath, cwd)}
         </span>
+        {onAtMention && (
+          <button
+            type="button"
+            className="file-viewer-icon-button"
+            style={{ flexBasis: 36, height: 36, color: "var(--text)" }}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => onAtMention(getRelativeFilePath(filePath, cwd), false)}
+            title={t("files.insertPath")}
+            aria-label={t("files.mention")}
+          >
+            <MentionIcon />
+          </button>
+        )}
         <span style={{ marginLeft: "auto" }}>{ext || "image"}</span>
         {naturalSize && <span>{naturalSize.w} × {naturalSize.h}</span>}
         {formatSizeStr && <span>{formatSizeStr}</span>}
@@ -574,22 +594,30 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
         {error ? (
           <div style={{ color: "#f87171", fontSize: 13 }}>{error}</div>
         ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <ImagePreview
             src={src}
             alt={filePath}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
-            onError={() => setError("Failed to load image")}
-            style={{
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
-              boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
-            }}
-          />
+            toolbarMention
+            onMention={onAtMention ? () => onAtMention(getRelativeFilePath(filePath, cwd), false) : undefined}
+            style={{ maxWidth: "100%", height: "100%", minWidth: 0 }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={src}
+              alt={filePath}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+              }}
+              onError={() => setError("Failed to load image")}
+              style={{
+                maxWidth: "100%",
+                maxHeight: "100%",
+                objectFit: "contain",
+                boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+              }}
+            />
+          </ImagePreview>
         )}
       </div>
     </div>
@@ -1116,7 +1144,7 @@ export function FileViewer({
   watchEnabled = true,
 }: Props) {
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
+    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onAtMention={onAtMention} watchEnabled={watchEnabled} />;
   }
   if (isAudioPath(filePath)) {
     return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
@@ -1895,11 +1923,12 @@ function TextFileViewer({
                 },
                 a({ href, children, ...props }) {
                   delete props.node;
+                  const content = <InsideImageLink.Provider value={true}>{children}</InsideImageLink.Provider>;
                   const linkedFile = onOpenFile
                     ? resolveLocalFileHref(href, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   if (!linkedFile || !onOpenFile) {
-                    return <a href={href} {...props}>{children}</a>;
+                    return <a href={href} {...props}>{content}</a>;
                   }
 
                   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1908,9 +1937,10 @@ function TextFileViewer({
                     onOpenFile(linkedFile, parsePdfPageFragment(href) ?? undefined);
                   };
 
-                  return <a href={href} {...props} onClick={handleClick}>{children}</a>;
+                  return <a href={href} {...props} onClick={handleClick}>{content}</a>;
                 },
-                img({ src, alt, ...props }) {
+                img: function PreviewImage({ src, alt, ...props }) {
+                  const insideLink = useContext(InsideImageLink);
                   delete props.node;
                   const imagePath = typeof src === "string"
                     ? resolveLocalFileHref(src, markdownDirectory, cwd ?? markdownDirectory)
@@ -1920,7 +1950,18 @@ function TextFileViewer({
                     : src;
                   // Dynamic local paths are served directly by the file API.
                   // eslint-disable-next-line @next/next/no-img-element
-                  return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
+                  const image = <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
+                  if (!imagePath || typeof imageSrc !== "string" || insideLink) return image;
+                  return (
+                    <ImagePreview
+                      src={imageSrc}
+                      alt={alt ?? ""}
+                      style={{ maxWidth: "100%" }}
+                      onMention={onAtMention ? () => onAtMention(getRelativeFilePath(imagePath, cwd), false) : undefined}
+                    >
+                      {image}
+                    </ImagePreview>
+                  );
                 },
               }}
             >

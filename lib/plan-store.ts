@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { emptyPlan, isPlanTitleSource, PLAN_TITLE_MAX, type PlanSlot, type PlanState, type PlanStatus } from "./plan-send";
 
-const STATUSES = new Set<PlanStatus>(["waiting", "sent", "missed", "busy"]);
+const STATUSES = new Set<PlanStatus>(["waiting", "sent", "missed", "busy", "uncertain"]);
 
 export function planPathForSession(sessionFile: string): string {
   return `${sessionFile}.plan.json`;
@@ -22,7 +22,8 @@ function asSlot(value: unknown): PlanSlot | null {
     titleSource: isPlanTitleSource(row.titleSource) ? row.titleSource : title ? "manual" : "fallback",
     text: row.text,
     at: new Date(row.at).toISOString(),
-    status: row.status as PlanStatus,
+    status: row.status,
+    ...(typeof row.attemptId === "string" ? { attemptId: row.attemptId } : {}),
   };
 }
 
@@ -44,7 +45,8 @@ export function normalizePlan(value: unknown, sessionId: string): PlanState {
 export function readPlan(sessionFile: string, sessionId: string): PlanState {
   try {
     return normalizePlan(JSON.parse(readFileSync(planPathForSession(sessionFile), "utf8")), sessionId);
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return emptyPlan(sessionId);
   }
 }
@@ -53,6 +55,6 @@ export function writePlan(sessionFile: string, state: PlanState): void {
   const path = planPathForSession(sessionFile);
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(state, null, 2));
+  writeFileSync(tmp, JSON.stringify(state, null, 2), { flush: true });
   renameSync(tmp, path);
 }

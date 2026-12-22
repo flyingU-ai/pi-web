@@ -41,6 +41,7 @@ import {
 import {
   listSubagentProfiles,
   readSubagentRun,
+  resolveSubagentProfile,
   readSubagentSessionResources,
   subagentExtensionLoaderOptions,
   SUBAGENT_CONTROL_TOOL_NAMES,
@@ -2026,6 +2027,22 @@ const SUBAGENT_CONTROLLER = createSubagentController({
   invalidateSessionList: invalidateSessionListCache,
   isBuiltInSubagentsEnabled,
 });
+
+export async function startWorkspaceWorker(sid:string,file:string,task:string,description:string,callId:string,signal:AbortSignal,
+  onUpdate?:import('./subagent-extension').StartSubagentRequest['onUpdate']) {
+  const parent=getRpcSession(sid) ?? (await startRpcSession(sid,file,undefined)).session;
+  const manager=parent.inner.sessionManager;
+  if(!parent.isAlive() || parent.sessionFile!==file || manager.getSessionId()!==sid ||
+    readSubagentRun(manager.getEntries() as unknown as SessionEntry[],sid,file)) throw new Error('A persisted root session is required');
+  if(signal.aborted) throw new Error('Cancelled');
+  const profile=resolveSubagentProfile(parent.cwd,'explore');
+  if(!profile || profile.loadExtensions || !profile.tools.length || profile.tools.some(tool=>!['read','grep','find','ls'].includes(tool))) throw new Error('Read-only explore profile required');
+  return SUBAGENT_CONTROLLER.extensionRuntime.start({
+    parentContext:{sessionManager:manager} as unknown as import('./subagent-extension').StartSubagentRequest['parentContext'],
+    parentToolCallId:callId,profile:'explore',task,description,signal,onUpdate,
+    inheritContext:false,runInBackground:false,maxTurns:8,
+  });
+}
 
 export function getSubagentRun(sessionId: string) {
   return SUBAGENT_CONTROLLER.get(sessionId);

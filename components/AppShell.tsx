@@ -1,5 +1,6 @@
 "use client";
 
+import { SwarmControl } from "./SwarmControl";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type CSSProperties } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -7,6 +8,7 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { FileViewer } from "./FileViewer";
+import { ImageMentionContext } from "./ImagePreview";
 import { TabBar, type Tab } from "./TabBar";
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
@@ -312,6 +314,8 @@ export function AppShell() {
     reclampSidebarWidth();
     reclampRightPanelWidth();
   }, [reclampRightPanelWidth, reclampSidebarWidth, rightPanelOpen]);
+  const swarmSession = selectedSession && !selectedSession.transient && selectedSession.relation?.kind !== "subagent"
+    ? selectedSession : null;
   const chatInputRef = useRef<ChatInputHandle | null>(null);
   const [pendingQuotePrompt, setPendingQuotePrompt] = useState<{ sessionId: string; text: string } | null>(null);
   const [pendingFreshPrompt, setPendingFreshPrompt] = useState<string | null>(null);
@@ -578,6 +582,11 @@ export function AppShell() {
   const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
     chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir));
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
+  }, [isMobile]);
+
+  const handleSessionMention = useCallback((id: string, title: string) => {
+    chatInputRef.current?.insertText(`@session:${id} ${title.replace(/\s+/g, " ").trim()} `);
+    if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
   const handleAtMentions = useCallback((relativePaths: string[]) => {
@@ -1322,6 +1331,7 @@ export function AppShell() {
         explorerTouchKey={explorerTouchKey}
         onExplorerRefresh={handleExplorerRefresh}
         onAtMention={handleAtMention}
+        onSessionMention={showChat ? handleSessionMention : undefined}
         onAtMentions={handleAtMentions}
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
@@ -1494,8 +1504,16 @@ export function AppShell() {
           </svg>
           {!mobile && <span>{translate("history.label")}</span>}
         </button>
+        {swarmSession && (
+          <SwarmControl
+            key={swarmSession.id}
+            sessionId={swarmSession.id}
+            onOpen={handleOpenSession}
+            onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
+          />
+        )}
         {(() => {
-          // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
+          // 上下文压缩后仍参考会话文件的消息总数。
           const hasMessages = Boolean(
             selectedSession
             && ((sessionStats?.userMessages ?? 0) > 0 || selectedSession.messageCount > 0),
@@ -2464,6 +2482,7 @@ export function AppShell() {
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
           {showChat ? (
+            <ImageMentionContext.Provider value={handleAtMention}>
             <ChatWindow
               key={sessionKey}
               session={selectedSession}
@@ -2512,6 +2531,7 @@ export function AppShell() {
               playDoneSound={playDoneSound}
               unlockAudio={unlockAudio}
             />
+            </ImageMentionContext.Provider>
           ) : initialCwdStatus === "validating" ? (
             <div
               role="status"
@@ -2658,7 +2678,7 @@ export function AppShell() {
                 viewerState,
               )}
               onMentionLines={rightPanelOpen ? handleFileLineMention : undefined}
-              onAtMention={handleAtMention}
+              onAtMention={showChat ? handleAtMention : undefined}
               onOpenFile={(filePath, page) => handleOpenFile(
                 filePath,
                 getFileName(filePath),

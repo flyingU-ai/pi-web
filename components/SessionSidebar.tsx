@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { AtSign } from "lucide-react";
 import { createPortal } from "react-dom";
 import type { SessionInfo } from "@/lib/types";
 import { listSessionFamilies, type SessionFamily } from "@/lib/session-family";
@@ -216,6 +217,7 @@ interface Props {
   explorerRefreshKey?: number;
   explorerTouchKey?: number;
   onExplorerRefresh?: () => void;
+  onSessionMention?: (id: string, title: string) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   onAtMentions?: (relativePaths: string[]) => void;
   /** Fired when a session that is not currently selected finishes running.
@@ -564,7 +566,7 @@ function PiWebTitle() {
   );
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, explorerTouchKey, onExplorerRefresh, onAtMention, onAtMentions, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, storageScope = "" }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, explorerTouchKey, onExplorerRefresh, onSessionMention, onAtMention, onAtMentions, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, storageScope = "" }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   // Tracked in a ref only: the version is compared against the polled value to
@@ -1745,6 +1747,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           event.dataTransfer.setData("application/x-pi-session", family.root.id);
           event.dataTransfer.effectAllowed = "move";
         }}
+        onSessionMention={onSessionMention}
         onRenamed={() => { void loadSessions(false, true); }}
         onDeleted={(id) => {
           setAllSessions((current) => current.filter((row) => (
@@ -3029,6 +3032,7 @@ function SessionItem({
   onMoveClick,
   onDragStart,
   onClick,
+  onSessionMention,
   onRenamed,
   onDeleted,
   onDeleteFailed,
@@ -3052,6 +3056,7 @@ function SessionItem({
   onMoveClick?: (event: React.MouseEvent) => void;
   onDragStart?: (event: React.DragEvent<HTMLDivElement>) => void;
   onClick: () => void;
+  onSessionMention?: Props["onSessionMention"];
   onRenamed?: () => void;
   onDeleted?: (id: string) => void;
   onDeleteFailed?: (id: string) => void;
@@ -3335,6 +3340,26 @@ function SessionItem({
                 </>
               )}
             </span>
+          )}
+
+          {onSessionMention && !session.transient && (
+            <button
+              type="button"
+              title={locale.startsWith("zh") ? "引用会话到聊天框" : "Mention session in chat"}
+              aria-label={`@ ${title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSessionMention(session.id, title);
+              }}
+              style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 22, height: 22, padding: 0, flexShrink: 0,
+                background: "none", border: "none", cursor: "pointer",
+                color: hovered ? "var(--accent)" : "var(--text-dim)",
+              }}
+            >
+              <AtSign size={14} aria-hidden="true" />
+            </button>
           )}
 
           {/* Collapse toggle — always visible when has children */}

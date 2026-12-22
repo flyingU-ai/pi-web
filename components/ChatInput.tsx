@@ -109,6 +109,7 @@ interface Props {
   planSlots?: PlanSlotView[];
   onPlanToggle?: PlanActions["onPlanToggle"];
   onPlanClear?: PlanActions["onPlanClear"];
+  onPlanResolve?: PlanActions["onPlanResolve"];
   onPlanAdd?: PlanActions["onPlanAdd"];
   onPlanUpdate?: PlanActions["onPlanUpdate"];
   onPlanRemove?: PlanActions["onPlanRemove"];
@@ -126,7 +127,7 @@ interface Props {
 }
 
 export interface ChatInputHandle {
-  insertText: (text: string) => void;
+  insertText: (text: string, options?: { verbatim?: boolean }) => void;
   insertIfEmpty: (text: string) => void;
   replaceMessage: (message: UserMessage) => void;
   prependText: (text: string) => void;
@@ -650,6 +651,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onPlanUpdate,
   onPlanRemove,
   onPlanClear,
+  onPlanResolve,
   ultraOn = false,
   ultraAvailable = true,
   ultraLimits = null,
@@ -874,17 +876,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
-    insertText(text: string) {
+    insertText(text: string, { verbatim = false } = {}) {
       const ta = textareaRef.current;
       if (!ta) {
-        setValue((v) => v + (v ? " " : "") + text);
+        setValue((v) => v + (!verbatim && v ? " " : "") + text);
         return;
       }
       const start = ta.selectionStart ?? ta.value.length;
       const end = ta.selectionEnd ?? ta.value.length;
       const before = ta.value.slice(0, start);
       const after = ta.value.slice(end);
-      const sep = before.length > 0 && !before.endsWith(" ") ? " " : "";
+      const sep = !verbatim && before.length > 0 && !before.endsWith(" ") ? " " : "";
       const newVal = before + sep + text + after;
       valueRef.current = newVal;
       setValue(newVal);
@@ -2427,7 +2429,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           <div hidden={!planOpen}>
             <PlanBar key={draftKey} slots={planSlots} on={planOn} extraOn={extraOn}
               onPlanRemove={onPlanRemove} onPlanAdd={onPlanAdd} onPlanUpdate={onPlanUpdate}
-              onPlanToggle={onPlanToggle} onPlanClear={onPlanClear}/>
+              onPlanToggle={onPlanToggle} onPlanClear={onPlanClear} onPlanResolve={onPlanResolve}/>
           </div>
         )}
 
@@ -2501,6 +2503,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 }}
               >
                 {t("chat.plan")}{waitingCount > 0 && ` ${planOn ? "" : "Ⅱ "}${waitingCount}`}
+                {planSlots.some(s => s.status === "uncertain") && <span title={t("chat.planStatus.uncertain")} style={{color:"var(--warning,#b45309)", marginLeft:4}}>!</span>}
               </button>
             )}
             {onExtraToggle && (

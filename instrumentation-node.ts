@@ -3,6 +3,9 @@ import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 
 export function registerNodeInstrumentation(): void {
   configureHttpDispatcher();
+  void import("@/lib/workspace-runner").then(m => m.resumeWorkspaceTasks()).catch(() => {
+    console.error("[pi-web] task resume failed");
+  });
   void import("@/lib/extra-runner").then((extra) => extra.resumeExtraLoops()).catch((error) => {
     console.error("[pi-web] extra resume failed:", error instanceof Error ? error.message : error);
   });

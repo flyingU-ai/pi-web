@@ -1,0 +1,67 @@
+.form {
+  --teal: #075e59;
+  background: #fff;
+  color: #183e3c;
+  font-size: 13px;
+  line-height: 1.45;
+  color-scheme: light;
+  min-width: 0;
+}
+
+.form fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  min-width: 0;
+  padding: 12px;
+  margin: 0;
+  border: 0;
+}
+
+.form label { display: grid; gap: 4px; min-width: 0; }
+.form small { font-size: 12px; color: #536b69; }
+.form strong, .form button, .row, .roles label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.name { flex: 1; }
+.plan { display: grid; gap: 5px; padding: 10px 0; border-block: 1px solid #dce7e5; }
+.plan, .row { overflow-wrap: anywhere; }
+.plan strong { color: var(--teal); flex-wrap: wrap; }
+.params summary { cursor: pointer; color: var(--teal); font-weight: 600; padding: 6px 0; }
+.params > div { margin-top: 9px; }
+.roots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 9px; }
+
+.form :where(input:not([type=checkbox]), textarea, select, button) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid #bdcfcc;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  color: inherit;
+}
+
+.form input:not([type=checkbox]), .form textarea { width: 100%; }
+.form textarea { resize: vertical; }
+.form select { min-width: 62px; }
+.form :focus-visible { outline: 2px solid #16837b; outline-offset: 1px; }
+.roles { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 3px; }
+.roles label { min-height: 34px; cursor: pointer; overflow-wrap: anywhere; }
+.roles input { margin: 0; width: 16px; height: 16px; accent-color: var(--teal); }
+.form button { cursor: pointer; color: var(--teal); font-weight: 600; justify-content: center; }
+.form button.submit { background: var(--teal); border-color: var(--teal); color: white; }
+.form button:enabled:hover { border-color: #16837b; filter: brightness(.94); }
+.form button:disabled { opacity: .55; cursor: not-allowed; }
+.error { color: #ae3528; }
+
+@media (max-width: 540px) {
+  .form fieldset { padding: 8px; gap: 9px; }
+  .form :is(input:not([type=checkbox]), textarea, select) { font-size: 16px; }
+  .form button, .roles label { min-height: 40px; }
+}

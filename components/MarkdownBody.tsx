@@ -3,11 +3,11 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import { indexInlineFileMentions, inlineCodeFilePath, parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
-import { encodeFilePathForApi } from "@/lib/file-paths";
+import { encodeFilePathForApi, getRelativeFilePath } from "@/lib/file-paths";
 import { markdownRehypePlugins, markdownRemarkPlugins, markdownUrlTransform, markdownUserRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { useI18n } from "@/hooks/useI18n";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
-import { ImagePreview } from "./ImagePreview";
+import { ImageMentionContext, ImagePreview } from "./ImagePreview";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 
 const MarkdownLinkContext = createContext(false);
@@ -102,6 +102,7 @@ function MarkdownImage({
   onOpenFile?: (filePath: string, page?: number) => void;
 }) {
   const insideLink = useContext(MarkdownLinkContext);
+  const onAtMention = useContext(ImageMentionContext);
   delete props.node;
   const href = typeof src === "string" ? src : undefined;
   const filePath = href ? resolveLocalFileHref(href, cwd) : null;
@@ -177,7 +178,10 @@ function MarkdownImage({
     : null;
   if (!image || !imageSrc || insideLink) return image;
   return (
-    <ImagePreview src={previewSrc || imageSrc} alt={alt ?? ""} className="markdown-image">
+    <ImagePreview src={previewSrc || imageSrc} alt={alt ?? ""} className="markdown-image"
+      style={{ maxWidth: "100%" }}
+      onMention={filePath && onAtMention ? () => onAtMention(getRelativeFilePath(filePath, cwd), false) : undefined}
+    >
       {image}
     </ImagePreview>
   );

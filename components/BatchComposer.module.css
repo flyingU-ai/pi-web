@@ -1,0 +1,67 @@
+.form {
+  --accent: #095f59;
+  width: 100%;
+  min-width: 0;
+  background: white;
+  color: #263b39;
+  color-scheme: light;
+  font: 13px/1.45 system-ui, sans-serif;
+}
+.form * { box-sizing: border-box; min-width: 0; }
+.form fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.form label { display: grid; gap: 5px; font-weight: 500; }
+.form input:not([type=checkbox]), .form textarea {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 1px solid #d6dfdd;
+  border-radius: 6px;
+  padding: 7px 9px;
+  background: white;
+  color: #1a302e;
+  font: 400 13px/1.5 system-ui, sans-serif;
+}
+.form textarea { resize: vertical; }
+.form :is(input, textarea)::placeholder { color: #73817f; }
+.form :is(input, textarea, button):focus-visible { outline: 2px solid #368b81; outline-offset: 1px; }
+.form button, .form .schedule {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.form button {
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+}
+.form button:disabled { opacity: .52; cursor: default; }
+.form button:enabled:hover { color: #003e38; }
+.form .modes, .form .row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.form .row label, .form .modes button { flex: 1 1 0; }
+.form .modes { background: #f1f5f4; padding: 3px; gap: 3px; border-radius: 7px; }
+.form .modes button { min-height: 32px; color: #536461; }
+.form .modes button[aria-pressed=true] {
+  color: var(--accent);
+  background: white;
+  box-shadow: 0 1px 3px #092f2921;
+}
+.form .row:has(button) { margin-bottom: -5px; }
+.form .schedule { width: fit-content; }
+.form .schedule input { accent-color: var(--accent); margin: 0 2px 0 0; }
+.summary { color: var(--accent); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.error { color: #a2382c; }
+.form .start { background: var(--accent); color: white; min-height: 37px; font-weight: 600; }
+.form .start:enabled:hover { background: #074d49; color: white; }

@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 
+export const ImageMentionContext = createContext<((path: string, isDir: boolean) => void) | undefined>(undefined);
+
 interface ImagePreviewProps {
+  onMention?: () => void;
+  toolbarMention?: boolean;
   src: string;
   alt?: string;
   children: React.ReactNode;
@@ -11,12 +15,13 @@ interface ImagePreviewProps {
   style?: React.CSSProperties;
 }
 
-export function ImagePreview({ src, alt = "", children, className, style }: ImagePreviewProps) {
+export function ImagePreview({ src, alt = "", children, className, style, onMention, toolbarMention }: ImagePreviewProps) {
   const { t } = useI18n();
   const previewLabel = t("chat.previewImage");
   const triggerLabel = alt.trim() ? `${previewLabel}: ${alt}` : previewLabel;
   const [open, setOpen] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const mentioning = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -26,7 +31,7 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
     const dialog = dialogRef.current;
     if (!dialog) return;
     const trigger = triggerRef.current;
-
+    mentioning.current = false;
     const previousOverflow = document.body.style.overflow;
     setPreviewFailed(false);
     document.body.style.overflow = "hidden";
@@ -36,7 +41,7 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
     return () => {
       document.body.style.overflow = previousOverflow;
       if (dialog.open) dialog.close();
-      if (trigger?.isConnected) {
+      if (!mentioning.current && trigger?.isConnected) {
         trigger.focus({ preventScroll: true });
       }
     };
@@ -47,8 +52,26 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
     setOpen(false);
   };
 
-  return (
-    <>
+  const mentionButton = (fullscreen: boolean) => onMention && (
+    <button
+      type="button"
+      className="image-preview-close"
+      style={fullscreen ? { right: "calc(max(12px, env(safe-area-inset-right)) + 52px)" } : { right: 4, top: 4 }}
+      title={t("files.insertPath")}
+      aria-label={t("files.mention")}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (fullscreen) {
+          mentioning.current = true;
+          closePreview();
+        }
+        onMention();
+      }}
+    >@</button>
+  );
+
+  const trigger = (
       <button
         ref={triggerRef}
         type="button"
@@ -70,6 +93,15 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
       >
         {children}
       </button>
+  );
+  return (
+    <>
+      {onMention && !toolbarMention ? (
+        <span style={{ display: "block", position: "relative", width: "fit-content", maxWidth: "100%" }}>
+          {trigger}
+          {mentionButton(false)}
+        </span>
+      ) : trigger}
       {open && (
         <dialog
           ref={dialogRef}
@@ -100,6 +132,7 @@ export function ImagePreview({ src, alt = "", children, className, style }: Imag
           {previewFailed && (
             <p className="image-preview-error" role="status">{t("chat.imageNotLoaded")}</p>
           )}
+          {mentionButton(true)}
           <button
             ref={closeButtonRef}
             type="button"

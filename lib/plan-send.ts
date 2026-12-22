@@ -6,7 +6,7 @@ export const PLAN_TITLE_MAX = 120;
 export const PLAN_WAITING_MAX = 8;
 export const PLAN_HISTORY_MAX = 20;
 
-export type PlanStatus = "waiting" | "sent" | "missed" | "busy";
+export type PlanStatus = "waiting" | "sent" | "missed" | "busy" | "uncertain";
 export type PlanTitleSource = "manual" | "fallback" | "auto";
 
 export function isPlanTitleSource(value: unknown): value is PlanTitleSource {
@@ -22,6 +22,7 @@ export interface PlanSlot {
   /** UTC instant. The panel edits it as Beijing wall time. */
   at: string;
   status: PlanStatus;
+  attemptId?: string;
 }
 
 export interface PlanState {
@@ -72,7 +73,7 @@ export function applyDue(
     if (action === "keep" || action === "wait") return slot;
     if (action === "send" && slot.id !== sendId) return slot;
     if (action === "send") send = slot;
-    const status: PlanStatus = action === "send" ? "sent" : action === "miss" ? "missed" : "busy";
+    const status: PlanStatus = action === "send" ? "uncertain" : action === "miss" ? "missed" : "busy";
     return { ...slot, status };
   });
   return { state: { ...state, slots }, send };
@@ -134,6 +135,7 @@ export function updateSlot(
 ): PlanState {
   const current = state.slots.find((slot) => slot.id === id);
   if (!current) throw new Error("missing");
+  if (current.status === "uncertain") throw new Error("changed");
   if (patch.titleSource === "auto") {
     if (typeof patch.expectedText !== "string" || !patch.title?.trim() ||
         patch.text !== undefined || patch.at !== undefined) throw new Error("auto_patch");
@@ -204,8 +206,13 @@ export function addSlot(
     at: new Date(due).toISOString(),
     status: "waiting",
   };
-  const finished = state.slots.filter((item) => item.status !== "waiting").slice(-PLAN_HISTORY_MAX);
-  return { ...state, on: state.on || pending.length === 0, slots: [...finished, ...pending, slot] };
+  const unresolved = state.slots.filter(item => item.status === "uncertain");
+  const finished = state.slots.filter(item => item.status !== "waiting" && item.status !== "uncertain").slice(-PLAN_HISTORY_MAX);
+  return {
+    ...state,
+    on: state.on || (pending.length === 0 && unresolved.length === 0),
+    slots: [...finished, ...unresolved, ...pending, slot],
+  };
 }
 
 /**

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { commandPlan } from "@/lib/plan-runner";
+import { commandPlan, isPlanSending } from "@/lib/plan-runner";
 import { isPlanTitleSource } from "@/lib/plan-send";
 import { readPlan } from "@/lib/plan-store";
 import { resolveSessionPath } from "@/lib/session-reader";
@@ -14,7 +14,8 @@ function view(state: ReturnType<typeof readPlan>) {
       titleSource: slot.titleSource,
       text: slot.text,
       at: slot.at,
-      status: slot.status,
+      status: slot.status === "uncertain" && isPlanSending(state.sessionId, slot.attemptId) ? "sending" : slot.status,
+      attemptId: slot.status === "uncertain" ? slot.attemptId : undefined,
     })),
   };
 }
@@ -53,7 +54,17 @@ async function writeView(
     add?: { title?: unknown; titleSource?: unknown; text?: unknown; at?: unknown };
     update?: { id?: unknown; title?: unknown; titleSource?: unknown; expectedText?: unknown; text?: unknown; at?: unknown };
     remove?: unknown;
+    resolve?: { id?: unknown; attemptId?: unknown; result?: unknown };
   } | null;
+  let resolve: { id: string; attemptId: string; result: "sent" | "missed" } | undefined;
+  if (body && body.resolve !== undefined) {
+    const item = body.resolve;
+    if (Object.keys(body).length !== 1 || typeof item?.id !== "string" || typeof item.attemptId !== "string" ||
+        (item.result !== "sent" && item.result !== "missed")) {
+      return NextResponse.json({ error: "changed" }, { status: 400 });
+    }
+    resolve = { id: item.id, attemptId: item.attemptId, result: item.result };
+  }
   for (const item of [body?.add, body?.update]) {
     if (item?.titleSource !== undefined && !isPlanTitleSource(item.titleSource)) {
       return NextResponse.json({ error: "titleSource" }, { status: 400 });
@@ -86,6 +97,7 @@ async function writeView(
       on: typeof body?.on === "boolean" ? body.on : undefined,
       clear: body?.clear === true,
       add,
+      resolve,
       update,
       remove: typeof body?.remove === "string" ? body.remove : undefined,
     });

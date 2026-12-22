@@ -42,6 +42,7 @@ import { appendSubagentInputFiles, loadSubagentInputFiles } from "./subagent-inp
 import { projectTrustReloadOptions } from "./project-trust";
 import { resolveShellTools } from "./powershell-settings";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
+import { subagentTarget } from "./subagent-scheduler";
 import { SubagentQueue } from "./subagent-queue";
 import { addWorktree, removeWorktree } from "./worktree";
 import { randomUUID } from "node:crypto";
@@ -452,7 +453,7 @@ export function createSubagentController(
       };
       if (!runInBackground) request.signal?.addEventListener("abort", handleParentAbort, { once: true });
 
-      const execute = async (): Promise<SubagentRunInfo> => {
+      const execute = async (reportError: (error: unknown) => void): Promise<SubagentRunInfo> => {
         if (stored.abortRequested) {
           const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
           sessionManager.appendCustomEntry(SUBAGENT_RESULT_TYPE, { version: 1, status: "aborted", completedAt: result.completedAt });
@@ -513,6 +514,7 @@ export function createSubagentController(
           const text = inner.getLastAssistantText()?.trim();
           const stop = stored.abortRequested ? undefined : lastAssistantStop(sessionManager);
           const aborted = stored.abortRequested || stop?.aborted === true;
+          if (stop?.error) reportError(stop.error);
           const errorMessage = aborted ? undefined : stop?.error ??
             (maxTurnsReached && turnLimit ? turnLimitError(turnLimit, undelivered) : undefined);
           result = {
@@ -525,6 +527,7 @@ export function createSubagentController(
         } catch (error) {
           const text = inner.getLastAssistantText()?.trim();
           const aborted = stored.abortRequested || request.signal?.aborted;
+          if (!aborted) reportError(error);
           result = {
             ...initialRun,
             status: aborted ? "aborted" : "failed",
@@ -589,6 +592,7 @@ export function createSubagentController(
           dependencies.invalidateSessionList();
         },
         finishQueuedAbort,
+        subagentTarget(inner.model ?? requestedModel ?? parentModel, ultraLimits),
       );
       stored.cancelQueued = queued.cancel;
       void queued.promise.then(resolveCompletion, (error) => {
@@ -657,7 +661,7 @@ export function createSubagentController(
     };
     if (!runInBackground) request.signal?.addEventListener("abort", handleParentAbort, { once: true });
 
-    const execute = async (): Promise<SubagentRunInfo> => {
+    const execute = async (reportError: (error: unknown) => void): Promise<SubagentRunInfo> => {
       if (stored.abortRequested) {
         const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
         manager.appendCustomEntry(SUBAGENT_RESULT_TYPE, { version: 1, status: "aborted", completedAt: result.completedAt });
@@ -676,6 +680,7 @@ export function createSubagentController(
         const stop = stored.abortRequested ? undefined : lastAssistantStop(manager);
         const aborted = stored.abortRequested || stop?.aborted === true;
         const providerError = aborted ? undefined : stop?.error;
+        if (providerError) reportError(providerError);
         result = {
           ...initialRun,
           status: aborted ? "aborted" : providerError ? "failed" : "completed",
@@ -684,6 +689,7 @@ export function createSubagentController(
           ...(providerError ? { error: providerError } : {}),
         };
       } catch (error) {
+        if (!stored.abortRequested && !request.signal?.aborted) reportError(error);
         result = {
           ...initialRun,
           status: stored.abortRequested || request.signal?.aborted ? "aborted" : "failed",
@@ -724,7 +730,7 @@ export function createSubagentController(
       stored.run = { ...stored.run, status: state };
       request.onUpdate?.(stored.run);
       dependencies.invalidateSessionList();
-    }, finishQueuedAbort);
+    }, finishQueuedAbort, subagentTarget(wrapper.inner.model, ultra.ultraOn ? ultra.limits : undefined));
     stored.cancelQueued = queued.cancel;
     void queued.promise.then(resolveCompletion, (error) => resolveCompletion({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) }));
     return { run: stored.run, completion };
