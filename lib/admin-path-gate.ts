@@ -21,10 +21,12 @@ import { isForeignTermWorkspace, rewriteVirtualCodeText, termWorkspacesRoot } fr
 import { sanitizeWebAdmin, warehouseRoot } from "./web-admin-scope";
 
 const HYF_ROOT = "/home/aoi/hyf";
-/** Production pi-web tree, plus the lab symlink that serves it. Superadmin only. */
-const SUPERADMIN_PI_WEB_ROOTS = [
+/** Production trees a superadmin may write, including the lab pi-web symlink. */
+const SUPERADMIN_PROD_ROOTS = [
   "/home/aoi/hyf/prod/pi-web",
   "/home/aoi/hyf/prod/agentSMark-web/vendor/pi-web",
+  "/home/aoi/hyf/prod/agentSMark",
+  "/home/aoi/hyf/prod/agentSMark-web",
 ] as const;
 const FOREIGN = "路径属于其他登录名的代码区，这次不能读也不能写。";
 const HYF_WRITE = "这个 /home/aoi/hyf 目录没有登记给当前登录名，不能写入。私有文件放 code/home。";
@@ -84,16 +86,16 @@ function underTree(target: string, root: string): boolean {
   return abs === base || abs.startsWith(base + sep);
 }
 
-function superadminPiWebWrite(target: string, admin: string): boolean {
+function superadminProdWrite(target: string, admin: string): boolean {
   if (!isSuperadmin(admin)) return false;
-  return SUPERADMIN_PI_WEB_ROOTS.some((root) => underTree(target, root));
+  return SUPERADMIN_PROD_ROOTS.some((root) => underTree(target, root));
 }
 
 function unregisteredHyfWrite(target: string, admin: string, env: NodeJS.ProcessEnv): boolean {
   if (!underTree(target, HYF_ROOT)) return false;
   const name = sanitizeWebAdmin(admin);
   if (!name) return true;
-  if (superadminPiWebWrite(target, name)) return false;
+  if (superadminProdWrite(target, name)) return false;
   return !extraMountsFor(name, env).some((mount) => underTree(target, mount.path));
 }
 
@@ -210,6 +212,68 @@ function isWriteDestination(command: string, raw: string): boolean {
   return false;
 }
 
+const GIT_READONLY_SUBCOMMANDS = new Set([
+  "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "ls-remote",
+  "cat-file", "describe", "blame", "annotate", "shortlog", "grep", "reflog", "show-ref",
+  "for-each-ref", "name-rev", "merge-base", "rev-list", "count-objects", "fsck", "version",
+  "help", "check-ignore", "check-attr", "var", "whatchanged", "range-diff", "diff-tree",
+  "diff-index", "diff-files", "archive",
+]);
+
+function gitSubcommandIsWrite(sub: string, args: string[]): boolean {
+  if (GIT_READONLY_SUBCOMMANDS.has(sub)) return false;
+  const positional = args.filter((arg) => !arg.startsWith("-"));
+  if (sub === "hash-object") return args.includes("-w") || args.includes("--write");
+  if (sub === "branch") {
+    return args.some((arg) => /^(?:-[dDmMcCf]|--(?:delete|move|copy|force|set-upstream-to|unset-upstream|edit-description))/.test(arg))
+      || positional.length > 0;
+  }
+  if (sub === "tag") {
+    if (args.some((arg) => /^(?:-[adsfmuF]|--(?:delete|annotate|sign|force|message|file))/i.test(arg))) return true;
+    return positional.length > 0 && !args.some((arg) => /^(?:-l|--list|--verify)/.test(arg));
+  }
+  if (sub === "remote") {
+    return positional.some((arg) => ["add", "remove", "rm", "rename", "set-url", "set-head", "prune", "update", "set-branches"].includes(arg));
+  }
+  if (sub === "stash") return !(positional.length === 0 || positional[0] === "list" || positional[0] === "show");
+  if (sub === "worktree") return !(positional.length === 0 || positional[0] === "list");
+  if (sub === "config") {
+    const read = args.some((arg) => /^(?:--get|--get-all|--get-regexp|--list|--show-origin|--show-scope|--name-only|--get-urlmatch|-l)$/.test(arg));
+    return !read && positional.length > 0;
+  }
+  if (sub === "notes" || sub === "submodule") {
+    return !(positional.length === 0 || ["list", "show", "status", "summary"].includes(positional[0]));
+  }
+  return true;
+}
+
+/** Split a shell command into simple commands and report git write invocations. */
+export function commandHasGitWrite(command: string): boolean {
+  for (const part of command.split(/\s*(?:&&|\|\||[;|\n&])\s*/)) {
+    const tokens = part.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const gitAt = tokens.findIndex((token) => /(?:^|\/)git$/.test(token.replace(/^['"]|['"]$/g, "")));
+    if (gitAt < 0) continue;
+    const args: string[] = [];
+    let sub: string | null = null;
+    for (let i = gitAt + 1; i < tokens.length; i++) {
+      const token = tokens[i].replace(/^['"]|['"]$/g, "");
+      if (sub === null) {
+        if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree"
+          || token === "--namespace" || token === "--config-env" || token === "--exec-path" || token === "--super-prefix") {
+          i += 1;
+          continue;
+        }
+        if (token.startsWith("-")) continue;
+        sub = token;
+        continue;
+      }
+      args.push(token);
+    }
+    if (sub && gitSubcommandIsWrite(sub, args)) return true;
+  }
+  return false;
+}
+
 export function bashCommandBlockReason(
   command: string,
   admin: string,
@@ -218,13 +282,14 @@ export function bashCommandBlockReason(
   const name = sanitizeWebAdmin(admin);
   const rewritten = rewriteVirtualCodeText(command, name, env);
   if (rewritten.includes("provider-runtime-secrets.json")) return PRIVATE;
+  const gitWrite = commandHasGitWrite(rewritten);
   for (const raw of sensitiveCommandPaths(rewritten, env)) {
     const abs = lexicalAdminCodePath(absolutizeCodeAlias(raw, env), name, env);
     const blocked = privatePathBlock(resolve(raw), name, env) || privatePathBlock(abs, name, env);
     if (blocked) return blocked;
     if (isForeignAdminCodePath(abs, name, env) || isForeignTermWorkspace(abs, name, env)) return FOREIGN;
-    if (isWriteDestination(rewritten, raw) && isReadonlyDataPoolPath(resolve(raw), env)) return READONLY_DATA_POOL_REASON;
-    if (isWriteDestination(rewritten, raw) && unregisteredHyfWrite(resolve(raw), name, env)) return HYF_WRITE;
+    if ((gitWrite || isWriteDestination(rewritten, raw)) && isReadonlyDataPoolPath(resolve(raw), env)) return READONLY_DATA_POOL_REASON;
+    if ((gitWrite || isWriteDestination(rewritten, raw)) && unregisteredHyfWrite(resolve(raw), name, env)) return HYF_WRITE;
   }
   return null;
 }
