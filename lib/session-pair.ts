@@ -39,6 +39,13 @@ export interface SessionPair {
   pending: SessionPairPending | null;
 }
 
+/** One numbered seat group in a workspace. Labels are derived from array order: M1/S1, M2/S2... */
+export interface SessionPairGroup extends SessionPair {
+  id: number;
+}
+
+export const MAX_PAIR_GROUPS = 8;
+
 interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -51,50 +58,207 @@ export interface PairMessage {
   content?: string | TextBlock[];
 }
 
-function readAll(storage: StorageLike): Record<string, SessionPair | undefined> {
+function readRawMap(storage: StorageLike): Record<string, unknown> {
   const raw = storage.getItem(STORAGE_KEY);
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as Record<string, SessionPair | undefined>;
+    return parsed as Record<string, unknown>;
   } catch {
     return {};
   }
 }
 
-function writeAll(storage: StorageLike, map: Record<string, SessionPair | undefined>): void {
+function writeRawMap(storage: StorageLike, map: Record<string, unknown>): void {
   storage.setItem(STORAGE_KEY, JSON.stringify(map));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function stringMap(value: unknown): Record<string, string | undefined> {
+  if (!isRecord(value)) return {};
+  const out: Record<string, string | undefined> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === "string" || item === undefined) out[key] = item;
+  }
+  return out;
+}
+
+function normalizePending(value: unknown): SessionPairPending | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.packId !== "string"
+    || typeof value.sourceId !== "string"
+    || typeof value.targetId !== "string"
+    || typeof value.throughEntryId !== "string"
+  ) return null;
+  return {
+    packId: value.packId,
+    sourceId: value.sourceId,
+    targetId: value.targetId,
+    throughEntryId: value.throughEntryId,
+    ...(typeof value.text === "string" ? { text: value.text } : {}),
+  };
+}
+
+function normalizeGroup(raw: unknown, fallbackId: number): SessionPairGroup | null {
+  if (!isRecord(raw)) return null;
+  const criticId = typeof raw.criticId === "string" ? raw.criticId : "";
+  const workerId = typeof raw.workerId === "string" ? raw.workerId : "";
+  if (!criticId && !workerId) return null;
+  const rawId = typeof raw.id === "number" && Number.isFinite(raw.id) && raw.id > 0 ? Math.trunc(raw.id) : fallbackId;
+  return {
+    id: rawId,
+    criticId,
+    workerId,
+    sentThrough: stringMap(raw.sentThrough),
+    rangeStart: stringMap(raw.rangeStart),
+    rangeEnd: stringMap(raw.rangeEnd),
+    pending: normalizePending(raw.pending),
+  };
+}
+
+interface ScopePairs {
+  nextId: number;
+  groups: SessionPairGroup[];
+}
+
+function readScopePairs(raw: unknown): ScopePairs {
+  if (isRecord(raw) && raw.version === 2 && Array.isArray(raw.pairs)) {
+    const groups: SessionPairGroup[] = [];
+    const seenIds = new Set<number>();
+    const seenSessions = new Set<string>();
+    let maxId = 0;
+    for (const item of raw.pairs) {
+      const group = normalizeGroup(item, maxId + 1);
+      if (!group) continue;
+      if (seenIds.has(group.id)) group.id = maxId + 1;
+      // A session can hold only one seat; keep the first group that claims it.
+      if ((group.criticId && seenSessions.has(group.criticId)) || (group.workerId && seenSessions.has(group.workerId))) {
+        if (group.criticId && seenSessions.has(group.criticId)) group.criticId = "";
+        if (group.workerId && seenSessions.has(group.workerId)) group.workerId = "";
+        if (!group.criticId && !group.workerId) continue;
+      }
+      if (group.criticId) seenSessions.add(group.criticId);
+      if (group.workerId) seenSessions.add(group.workerId);
+      seenIds.add(group.id);
+      if (group.id > maxId) maxId = group.id;
+      groups.push(group);
+      if (groups.length >= MAX_PAIR_GROUPS) break;
+    }
+    const nextId = typeof raw.nextId === "number" && Number.isFinite(raw.nextId)
+      ? Math.max(Math.trunc(raw.nextId), maxId + 1)
+      : maxId + 1;
+    return { nextId, groups };
+  }
+  const legacy = normalizeGroup(raw, 1);
+  return { nextId: legacy ? 2 : 1, groups: legacy ? [legacy] : [] };
+}
+
+export function readPairGroups(scope: string, storage: StorageLike | null): SessionPairGroup[] {
+  if (!storage || !scope) return [];
+  try {
+    return readScopePairs(readRawMap(storage)[scope]).groups;
+  } catch {
+    return [];
+  }
+}
+
+export function writePairGroups(scope: string, groups: readonly SessionPairGroup[], storage: StorageLike | null): void {
+  if (!storage || !scope) return;
+  try {
+    const map = readRawMap(storage);
+    const clean: SessionPairGroup[] = [];
+    const seenSessions = new Set<string>();
+    for (const group of groups) {
+      if (!group || (!group.criticId && !group.workerId)) continue;
+      const criticId = group.criticId && !seenSessions.has(group.criticId) ? group.criticId : "";
+      const workerId = group.workerId && !seenSessions.has(group.workerId) ? group.workerId : "";
+      if (!criticId && !workerId) continue;
+      if (criticId) seenSessions.add(criticId);
+      if (workerId) seenSessions.add(workerId);
+      clean.push({
+        id: typeof group.id === "number" && Number.isFinite(group.id) && group.id > 0 ? Math.trunc(group.id) : clean.length + 1,
+        criticId,
+        workerId,
+        sentThrough: { ...(group.sentThrough || {}) },
+        rangeStart: { ...(group.rangeStart || {}) },
+        rangeEnd: { ...(group.rangeEnd || {}) },
+        pending: group.pending ?? null,
+      });
+      if (clean.length >= MAX_PAIR_GROUPS) break;
+    }
+    if (clean.length === 0) {
+      delete map[scope];
+    } else {
+      const maxId = clean.reduce((max, group) => Math.max(max, group.id), 0);
+      map[scope] = { version: 2, nextId: maxId + 1, pairs: clean };
+    }
+    writeRawMap(storage, map);
+  } catch {
+    // storage unavailable
+  }
+}
+
+/** Legacy single-pair read (first group). New code should use readPairForSession. */
 export function readPair(scope: string, storage: StorageLike | null): SessionPair | null {
   if (!storage || !scope) return null;
   try {
-    const pair = readAll(storage)[scope];
-    if (!pair || (!pair.criticId && !pair.workerId)) return null;
-    return {
-      criticId: pair.criticId || "",
-      workerId: pair.workerId || "",
-      sentThrough: pair.sentThrough && typeof pair.sentThrough === "object" ? pair.sentThrough : {},
-      rangeStart: pair.rangeStart && typeof pair.rangeStart === "object" ? pair.rangeStart : {},
-      rangeEnd: pair.rangeEnd && typeof pair.rangeEnd === "object" ? pair.rangeEnd : {},
-      pending: pair.pending ?? null,
-    };
+    return readScopePairs(readRawMap(storage)[scope]).groups[0] ?? null;
   } catch {
     return null;
   }
 }
 
+export function readPairForSession(scope: string, sessionId: string, storage: StorageLike | null): SessionPairGroup | null {
+  if (!sessionId) return null;
+  return readPairGroups(scope, storage).find((group) => (
+    group.criticId === sessionId || group.workerId === sessionId
+  )) ?? null;
+}
+
+export function readPairGroupById(scope: string, pairId: number, storage: StorageLike | null): SessionPairGroup | null {
+  return readPairGroups(scope, storage).find((group) => group.id === pairId) ?? null;
+}
+
+/** Legacy single-pair write. Without an id it replaces the scope with one group. */
 export function writePair(scope: string, pair: SessionPair | null, storage: StorageLike | null): void {
   if (!storage || !scope) return;
   try {
-    const map = readAll(storage);
-    if (!pair) delete map[scope];
-    else map[scope] = pair;
-    writeAll(storage, map);
+    const map = readRawMap(storage);
+    if (!pair) {
+      delete map[scope];
+      writeRawMap(storage, map);
+      return;
+    }
+    const id = typeof (pair as Partial<SessionPairGroup>).id === "number"
+      ? (pair as SessionPairGroup).id
+      : 1;
+    const group: SessionPairGroup = {
+      id,
+      criticId: pair.criticId || "",
+      workerId: pair.workerId || "",
+      sentThrough: { ...(pair.sentThrough || {}) },
+      rangeStart: { ...(pair.rangeStart || {}) },
+      rangeEnd: { ...(pair.rangeEnd || {}) },
+      pending: pair.pending ?? null,
+    };
+    writePairGroups(scope, [group], storage);
   } catch {
     // storage unavailable
   }
+}
+
+export function savePairGroup(scope: string, group: SessionPairGroup, storage: StorageLike | null): void {
+  if (!storage || !scope) return;
+  const groups = readPairGroups(scope, storage);
+  const index = groups.findIndex((item) => item.id === group.id);
+  if (index >= 0) groups[index] = group;
+  else groups.push(group);
+  writePairGroups(scope, groups, storage);
 }
 
 export function otherSeat(pair: SessionPair, sessionId: string): { id: string; role: "critic" | "worker" } | null {
@@ -111,6 +275,89 @@ export function seatOf(pair: SessionPair | null, sessionId: string): PairSeatNam
   if (pair.criticId === sessionId) return "master";
   if (pair.workerId === sessionId) return "slave";
   return null;
+}
+
+export function seatInfo(
+  groups: readonly SessionPairGroup[],
+  sessionId: string,
+): { seat: PairSeatName; label: string; group: SessionPairGroup; index: number } | null {
+  if (!sessionId) return null;
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    if (group.criticId === sessionId) return { seat: "master", label: `M${index + 1}`, group, index };
+    if (group.workerId === sessionId) return { seat: "slave", label: `S${index + 1}`, group, index };
+  }
+  return null;
+}
+
+export function seatLabelOf(groups: readonly SessionPairGroup[], sessionId: string): string | null {
+  return seatInfo(groups, sessionId)?.label ?? null;
+}
+
+/** Assign a session to M/S of one group (existing id or null = new group), or clear with seat=null. */
+export function assignSeatInGroups(
+  groups: readonly SessionPairGroup[],
+  targetPairId: number | null,
+  sessionId: string,
+  seat: PairSeatName | null,
+): SessionPairGroup[] {
+  if (!sessionId) return [...groups];
+  const cleaned = groups
+    .map((group) => {
+      let criticId = group.criticId;
+      let workerId = group.workerId;
+      let pending = group.pending;
+      if (criticId === sessionId) criticId = "";
+      if (workerId === sessionId) workerId = "";
+      if (pending && (pending.sourceId === sessionId || pending.targetId === sessionId)) pending = null;
+      return { ...group, criticId, workerId, pending };
+    })
+    .filter((group) => group.criticId || group.workerId);
+  if (!seat) return cleaned.slice(0, MAX_PAIR_GROUPS);
+  let targetIndex = targetPairId === null
+    ? -1
+    : cleaned.findIndex((group) => group.id === targetPairId);
+  let next = cleaned;
+  if (targetIndex < 0) {
+    if (cleaned.length >= MAX_PAIR_GROUPS) return cleaned;
+    const maxId = cleaned.reduce((max, group) => Math.max(max, group.id), 0);
+    const created: SessionPairGroup = {
+      id: maxId + 1,
+      criticId: "",
+      workerId: "",
+      sentThrough: {},
+      rangeStart: {},
+      rangeEnd: {},
+      pending: null,
+    };
+    next = [...cleaned, created];
+    targetIndex = next.length - 1;
+  }
+  const current = next[targetIndex];
+  const updated: SessionPairGroup = {
+    ...current,
+    criticId: seat === "master" ? sessionId : (current.criticId === sessionId ? "" : current.criticId),
+    workerId: seat === "slave" ? sessionId : (current.workerId === sessionId ? "" : current.workerId),
+    pending: current.pending && (current.pending.sourceId === sessionId || current.pending.targetId === sessionId)
+      ? null
+      : current.pending,
+  };
+  next = next.map((group, index) => (index === targetIndex ? updated : group));
+  return next;
+}
+
+export function assignSessionSeat(
+  scope: string,
+  sessionId: string,
+  targetPairId: number | null,
+  seat: PairSeatName | null,
+  storage: StorageLike | null,
+): SessionPairGroup[] {
+  if (!scope || !sessionId) return [];
+  const groups = readPairGroups(scope, storage);
+  const next = assignSeatInGroups(groups, targetPairId, sessionId, seat);
+  writePairGroups(scope, next, storage);
+  return next;
 }
 
 export function assignSeat(pair: SessionPair | null, sessionId: string, seat: PairSeatName | null): SessionPair | null {
@@ -367,15 +614,29 @@ export function stripUnsentPack(existing: string, previous?: string): string {
 }
 
 export function commitPairDelivery(scope: string, targetSessionId: string, sentText: string, storage: StorageLike | null): void {
-  const pair = readPair(scope, storage);
-  const pending = pair?.pending;
-  if (!pair || !pending) return;
-  if (pending.targetId !== targetSessionId) return;
-  const copied = pending.text?.trim();
-  if (!copied || !sentText.includes(copied)) return;
-  pair.sentThrough = { ...pair.sentThrough, [pending.sourceId]: pending.throughEntryId };
-  pair.rangeStart = { ...pair.rangeStart, [pending.sourceId]: undefined };
-  pair.rangeEnd = { ...pair.rangeEnd, [pending.sourceId]: undefined };
-  pair.pending = null;
-  writePair(scope, pair, storage);
+  if (!storage || !scope) return;
+  try {
+    const groups = readPairGroups(scope, storage);
+    let changed = false;
+    let pendingMatch = false;
+    const next = groups.map((group) => {
+      const pending = group.pending;
+      if (!pending || pending.targetId !== targetSessionId) return group;
+      pendingMatch = true;
+      const copied = pending.text?.trim();
+      if (!copied || !sentText.includes(copied)) return group;
+      changed = true;
+      return {
+        ...group,
+        sentThrough: { ...group.sentThrough, [pending.sourceId]: pending.throughEntryId },
+        rangeStart: { ...group.rangeStart, [pending.sourceId]: undefined },
+        rangeEnd: { ...group.rangeEnd, [pending.sourceId]: undefined },
+        pending: null,
+      };
+    });
+    if (!pendingMatch || !changed) return;
+    writePairGroups(scope, next, storage);
+  } catch {
+    // storage unavailable
+  }
 }

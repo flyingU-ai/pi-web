@@ -15,7 +15,14 @@ function asSlot(value: unknown): PlanSlot | null {
   if (typeof row.text !== "string") return null;
   if (typeof row.at !== "string" || !Number.isFinite(Date.parse(row.at))) return null;
   if (typeof row.status !== "string" || !STATUSES.has(row.status as PlanStatus)) return null;
-  return { id: row.id, text: row.text, at: new Date(row.at).toISOString(), status: row.status as PlanStatus };
+  const title = typeof row.title === "string" ? row.title.trim().slice(0, 120) : "";
+  return {
+    id: row.id,
+    ...(title ? { title } : {}),
+    text: row.text,
+    at: new Date(row.at).toISOString(),
+    status: row.status as PlanStatus,
+  };
 }
 
 export function normalizePlan(value: unknown, sessionId: string): PlanState {

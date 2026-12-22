@@ -3,12 +3,17 @@
  * recency stamps the sidebar orders by.
  * Stored beside the warehouse (`.agent/pi-web/ui-state/<admin>.json`) because
  * the session root is host-local: a second machine would otherwise start blank.
- * Only these four keys exist; this is not a general key-value store.
+ * Only the whitelisted keys exist; this is not a general key-value store.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sanitizeWebAdmin, warehouseRoot } from "./web-admin-scope";
+import {
+  normalizeFolderAssignments,
+  normalizeFolders,
+  type SessionFolder,
+} from "./session-folders";
 
 export interface UiState {
   /** `admin::projectKey` → pinned session ids, same shape as the local map. */
@@ -16,6 +21,10 @@ export interface UiState {
   unread?: string[];
   /** sessionId → ms epoch of the last run that started or finished. */
   completedAt?: Record<string, number>;
+  /** User-defined project folders shown as a tree in the sidebar. */
+  folders?: SessionFolder[];
+  /** sessionId → folder id. Unfiled sessions fall back to their workspace. */
+  folderAssignments?: Record<string, string>;
 }
 
 const MAX_IDS = 400;
@@ -88,6 +97,10 @@ export function normalizeUiState(raw: unknown): UiState {
     }
     out.pins = pins;
   }
+  const folders = normalizeFolders(rec.folders);
+  if (folders.length) out.folders = folders;
+  const folderAssignments = normalizeFolderAssignments(rec.folderAssignments, folders);
+  if (Object.keys(folderAssignments).length) out.folderAssignments = folderAssignments;
   return out;
 }
 
@@ -167,6 +180,15 @@ export function forgetSessionActivity(
         else delete state.pins[scope];
       }
     }
+  }
+  if (state.folderAssignments) {
+    for (const id of removed) {
+      if (id in state.folderAssignments) {
+        delete state.folderAssignments[id];
+        changed = true;
+      }
+    }
+    if (Object.keys(state.folderAssignments).length === 0) delete state.folderAssignments;
   }
   return changed ? writeUiState(name, state) : false;
 }

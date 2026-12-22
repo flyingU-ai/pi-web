@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { SessionInfo } from "@/lib/types";
-import { listSessionFamilies } from "@/lib/session-family";
+import { listSessionFamilies, type SessionFamily } from "@/lib/session-family";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -18,10 +19,28 @@ import { DismissButton } from "./DismissButton";
 import { getRelativeFilePath } from "@/lib/file-paths";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import { SessionSearch } from "./SessionSearch";
-import { cycleSeat, notifyPairChange, PAIR_CHANGE_EVENT, readPair, seatOf, writePair, type SessionPair } from "@/lib/session-pair";
+import {
+  assignSessionSeat,
+  MAX_PAIR_GROUPS,
+  notifyPairChange,
+  PAIR_CHANGE_EVENT,
+  readPairGroups,
+  seatInfo,
+  type SessionPairGroup,
+} from "@/lib/session-pair";
 import { mergePinMaps, pinSession, pinnedSessionIds, readPinsMap, unpinSession, writePinsMap } from "@/lib/session-pins";
 import { orderSessionFamilies } from "@/lib/session-order";
 import { readRemoteUiState, writeRemoteUiState } from "@/lib/ui-state-client";
+import {
+  assignSessionFolder,
+  folderIdForIds,
+  folderIdForSession,
+  makeFolderId,
+  normalizeFolderAssignments,
+  normalizeFolders,
+  projectNameFromPath,
+  type SessionFolder,
+} from "@/lib/session-folders";
 import { messageForApiFailure } from "@/lib/admin-session-error";
 import { mergeSessionCatalog } from "./session-catalog-helpers";
 
@@ -31,6 +50,36 @@ const SESSION_LIST_ITEM_HEIGHT = 54;
 // Breathing room between the pinned group and the rest. The gap is not a row, so
 // virtualization offsets add it once, after the pinned block.
 const SESSION_GROUP_GAP = 22;
+
+const projectActionButton: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 22,
+  height: 22,
+  padding: 0,
+  border: "none",
+  background: "transparent",
+  color: "var(--text-muted)",
+  cursor: "pointer",
+  borderRadius: 5,
+  fontSize: 15,
+  lineHeight: 1,
+  flexShrink: 0,
+};
+
+const moveMenuItem: CSSProperties = {
+  display: "block",
+  width: "100%",
+  textAlign: "left",
+  padding: "6px 8px",
+  border: "none",
+  background: "transparent",
+  color: "var(--text)",
+  fontSize: 12,
+  cursor: "pointer",
+  borderRadius: 6,
+};
 
 /** Keep the newer stamp per session id: both machines contribute activity. */
 function mergeActivity(local: Record<string, number>, remote: Record<string, number>): Record<string, number> {
@@ -212,6 +261,84 @@ interface ValidatedProject {
 
 const UNREAD_SESSIONS_STORAGE_KEY = "pi-web:unread-session-ids";
 const LAST_CUSTOM_CWD_STORAGE_KEY = "pi-web:last-custom-cwd";
+const SESSION_FOLDERS_STORAGE_KEY = "pi-web:session-folders";
+const PROJECT_SESSION_PREVIEW = 5;
+const PROJECT_SESSION_ROW_HEIGHT = 40;
+const RECENT_SESSION_LIMIT = 10;
+
+interface StoredFolderState {
+  folders: SessionFolder[];
+  folderAssignments: Record<string, string>;
+  collapsedProjects: Record<string, boolean>;
+  expandedProjects: Record<string, boolean>;
+}
+
+function loadStoredFolderState(scope: string): StoredFolderState {
+  const blank: StoredFolderState = {
+    folders: [],
+    folderAssignments: {},
+    collapsedProjects: {},
+    expandedProjects: {},
+  };
+  if (typeof window === "undefined") return blank;
+  try {
+    const raw = window.localStorage.getItem(`${SESSION_FOLDERS_STORAGE_KEY}:${scope || "_none"}`);
+    if (!raw) return blank;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const folders = normalizeFolders(parsed.folders);
+    const folderAssignments = normalizeFolderAssignments(parsed.folderAssignments, folders);
+    const collapsedProjects = parsed.collapsedProjects && typeof parsed.collapsedProjects === "object"
+      ? Object.fromEntries(Object.entries(parsed.collapsedProjects as Record<string, unknown>).map(([k, v]) => [k, v === true]))
+      : {};
+    const expandedProjects = parsed.expandedProjects && typeof parsed.expandedProjects === "object"
+      ? Object.fromEntries(Object.entries(parsed.expandedProjects as Record<string, unknown>).map(([k, v]) => [k, v === true]))
+      : {};
+    return { folders, folderAssignments, collapsedProjects, expandedProjects };
+  } catch {
+    return blank;
+  }
+}
+
+function saveStoredFolderState(scope: string, state: StoredFolderState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(`${SESSION_FOLDERS_STORAGE_KEY}:${scope || "_none"}`, JSON.stringify(state));
+  } catch {
+    // Persistence is best-effort.
+  }
+}
+
+interface SidebarProject {
+  id: string;
+  kind: "folder" | "unassigned";
+  folderId?: string;
+  name: string;
+  cwd: string;
+  families: SessionFamily[];
+  activity: number;
+}
+
+function familySessionIds(family: SessionFamily): string[] {
+  return [family.root.id, ...family.subagents.map((subagent) => subagent.id)];
+}
+
+function familyActivity(
+  family: SessionFamily,
+  completedAt: Record<string, number>,
+  runStartedAt: Record<string, number>,
+): number {
+  let activity = Math.max(
+    Date.parse(family.root.modified) || 0,
+    Date.parse(family.latestModified) || 0,
+  );
+  for (const id of familySessionIds(family)) {
+    const completed = completedAt[id];
+    if (typeof completed === "number" && completed > activity) activity = completed;
+    const started = runStartedAt[id];
+    if (typeof started === "number" && started > activity) activity = started;
+  }
+  return activity;
+}
 
 function lastCustomCwdKey(): string {
   try {
@@ -456,6 +583,23 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [customPathError, setCustomPathError] = useState<string | null>(null);
   const [customPathValidating, setCustomPathValidating] = useState(false);
   const [validatedProject, setValidatedProject] = useState<ValidatedProject | null>(null);
+  const [folderStateInit] = useState(() => loadStoredFolderState(storageScope));
+  const [folders, setFolders] = useState<SessionFolder[]>(folderStateInit.folders);
+  const [folderAssignments, setFolderAssignments] = useState<Record<string, string>>(folderStateInit.folderAssignments);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(folderStateInit.collapsedProjects);
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(folderStateInit.expandedProjects);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [newFolderCwd, setNewFolderCwd] = useState("");
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editingProjectName, setEditingProjectName] = useState("");
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [moveMenu, setMoveMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
+  const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
+  const pendingFolderAssignRef = useRef<{ folderId: string; cwd: string; knownIds: Set<string>; at: number } | null>(null);
+  const newFolderInputRef = useRef<HTMLInputElement>(null);
+  const pendingMoveSessionRef = useRef<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   // Worktree switcher state
   const [worktreeState, setWorktreeState] = useState<WorktreeState | null>(null);
@@ -1046,6 +1190,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         saveLastCustomCwd(data.cwd);
         setCustomPathValue(data.cwd);
       }
+      setNewFolderCwd(data.cwd);
       setSelectedCwd(data.cwd);
       setCustomPathOpen(false);
       setDropdownOpen(false);
@@ -1057,10 +1202,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [customPathValue, customPathValidating]);
 
   const handleCustomPathClick = useCallback(() => {
+    if (creatingFolder && newFolderCwd.trim()) setCustomPathValue(newFolderCwd.trim());
     setCustomPathOpen(true);
     setCustomPathError(null);
     setDropdownOpen(false);
-  }, []);
+  }, [creatingFolder, newFolderCwd]);
   const handleDefaultCwd = useCallback(async () => {
     try {
       const res = await fetch("/api/default-cwd", { method: "POST" });
@@ -1168,18 +1314,28 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
     setAllSessions((current) => current.some((session) => session.id === s.id) ? current : [s, ...current]);
     if (s.cwd) setSelectedCwd(s.cwd);
+    const assigned = folderIdForSession(folderAssignments, s.id);
+    setActiveFolderId(assigned);
     onSelectSession(s, false, entryId, blockIndex);
-  }, [onSelectSession]);
+  }, [onSelectSession, folderAssignments]);
 
   const handleNewSession = useCallback(() => {
     if (!selectedCwd) return;
+    if (activeFolderId && folders.some((folder) => folder.id === activeFolderId)) {
+      pendingFolderAssignRef.current = {
+        folderId: activeFolderId,
+        cwd: selectedCwd,
+        knownIds: new Set(allSessions.map((session) => session.id)),
+        at: Date.now(),
+      };
+    }
     // Generate a temporary UUID client-side — no backend call needed.
     // Pi will be spawned lazily when the user sends the first message.
     const tempId = typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, selectedCwd);
-  }, [selectedCwd, onNewSession]);
+  }, [selectedCwd, onNewSession, activeFolderId, folders, allSessions]);
 
   const recentProjects = useMemo(() => getRecentProjects(allSessions), [allSessions]);
   const showProjectFilter = recentProjects.length > 8;
@@ -1240,6 +1396,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         }
       : null);
 
+
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => pinnedSessionIds(storageScope, browserPinStorage()));
   // Recency that makes a row move without a write to its JSONL: the moment a run
   // started (and stopped streaming-shuffling) and the moment one finished. Kept
@@ -1250,7 +1407,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [runStartedAt, setRunStartedAt] = useState<Record<string, number>>({});
   // First poll only records what is already running; see the effect below.
   const runningSeenRef = useRef(false);
-  const [sessionPair, setSessionPair] = useState<SessionPair | null>(null);
+  const [pairGroups, setPairGroups] = useState<SessionPairGroup[]>([]);
+  const [pairMenu, setPairMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
+  const [recentFolderId, setRecentFolderId] = useState<string | null>(null);
   // Shared per-admin copy: read once on mount / scope change, write through on
   // edit. Until that read lands the local copy is pushed, so both stay equal.
   const remoteStateReadyRef = useRef(false);
@@ -1268,6 +1427,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         setUnreadSessionIds((prev) => new Set([...prev, ...remote.unread]));
       }
       setCompletedAt((prev) => mergeActivity(prev, remote.completedAt));
+      if (remote.folders.length || Object.keys(remote.folderAssignments).length) {
+        setFolders(remote.folders);
+        setFolderAssignments(remote.folderAssignments);
+      }
       remoteStateReadyRef.current = true;
     });
     return () => {
@@ -1283,18 +1446,56 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         pins: readPinsMap(browserPinStorage()),
         unread: [...unreadSessionIds],
         completedAt,
+        folders,
+        folderAssignments,
       });
     }, 1200);
     return () => {
       if (remotePushTimerRef.current) clearTimeout(remotePushTimerRef.current);
     };
-  }, [pinnedIds, unreadSessionIds, completedAt]);
+  }, [pinnedIds, unreadSessionIds, completedAt, folders, folderAssignments]);
+  useEffect(() => {
+    saveStoredFolderState(storageScope, {
+      folders,
+      folderAssignments,
+      collapsedProjects,
+      expandedProjects,
+    });
+  }, [storageScope, folders, folderAssignments, collapsedProjects, expandedProjects]);
+  useEffect(() => {
+    const pending = pendingFolderAssignRef.current;
+    if (!pending) return;
+    if (Date.now() - pending.at > 5 * 60 * 1000) {
+      pendingFolderAssignRef.current = null;
+      return;
+    }
+    const candidate = allSessions.find((session) => (
+      session.relation?.kind !== "subagent"
+      && !pending.knownIds.has(session.id)
+      && session.cwd === pending.cwd
+      && !folderAssignments[session.id]
+    ));
+    if (!candidate) return;
+    pendingFolderAssignRef.current = null;
+    setFolderAssignments((prev) => assignSessionFolder(prev, candidate.id, pending.folderId));
+  }, [allSessions, folderAssignments]);
+  useEffect(() => {
+    if (!moveMenu && !pairMenu) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoveMenu(null);
+        setPairMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [moveMenu, pairMenu]);
   useEffect(() => {
     setPinnedIds(pinnedSessionIds(storageScope, browserPinStorage()));
-    setSessionPair(readPair(storageScope, browserPinStorage()));
+    setPairGroups(readPairGroups(storageScope, browserPinStorage()));
   }, [storageScope]);
   useEffect(() => {
-    const refresh = () => setSessionPair(readPair(storageScope, browserPinStorage()));
+    const refresh = () => setPairGroups(readPairGroups(storageScope, browserPinStorage()));
     window.addEventListener(PAIR_CHANGE_EVENT, refresh);
     return () => window.removeEventListener(PAIR_CHANGE_EVENT, refresh);
   }, [storageScope]);
@@ -1319,6 +1520,254 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     listViewportH,
     sessionFamilies.findIndex((family) => family.root.id === focusedSessionId),
   ), [focusedSessionId, listScrollTop, listViewportH, sessionFamilies]);
+
+  const allFamilies = useMemo(() => listSessionFamilies(allSessions), [allSessions]);
+
+  const projectViews = useMemo<SidebarProject[]>(() => {
+    const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+    const explicitGroups = new Map<string, SessionFamily[]>();
+    const unassigned: SessionFamily[] = [];
+    for (const family of allFamilies) {
+      const assigned = folderIdForIds(folderAssignments, familySessionIds(family));
+      const folder = assigned ? folderById.get(assigned) : undefined;
+      if (!folder) {
+        unassigned.push(family);
+        continue;
+      }
+      const list = explicitGroups.get(folder.id) ?? [];
+      list.push(family);
+      explicitGroups.set(folder.id, list);
+    }
+    const orderOptions = {
+      pinnedIds,
+      completedAt,
+      runStartedAt: new Map(Object.entries(runStartedAt)),
+    };
+    const views: SidebarProject[] = [];
+    for (const folder of folders) {
+      const families = orderSessionFamilies(explicitGroups.get(folder.id) ?? [], orderOptions).families;
+      const sessionActivity = families.length
+        ? families.reduce((max, family) => Math.max(max, familyActivity(family, completedAt, runStartedAt)), 0)
+        : 0;
+      views.push({
+        id: `folder:${folder.id}`,
+        kind: "folder",
+        folderId: folder.id,
+        name: folder.name,
+        cwd: folder.cwd || families[0]?.root.cwd || "",
+        families,
+        // A newly created project stays visible at the top until real activity takes over.
+        activity: Math.max(sessionActivity, folder.createdAt ?? 0),
+      });
+    }
+    views.sort((a, b) => b.activity - a.activity || a.name.localeCompare(b.name));
+    const orderedUnassigned = orderSessionFamilies(unassigned, orderOptions).families;
+    if (orderedUnassigned.length > 0) {
+      views.push({
+        id: "unassigned",
+        kind: "unassigned",
+        name: t("sidebar.unclassified"),
+        cwd: "",
+        families: orderedUnassigned,
+        activity: orderedUnassigned.reduce(
+          (max, family) => Math.max(max, familyActivity(family, completedAt, runStartedAt)),
+          0,
+        ),
+      });
+    }
+    return views;
+  }, [allFamilies, folders, folderAssignments, pinnedIds, completedAt, runStartedAt, t]);
+
+  useEffect(() => {
+    if (!recentFolderId) return;
+    const timer = window.setTimeout(() => setRecentFolderId(null), 20000);
+    return () => window.clearTimeout(timer);
+  }, [recentFolderId]);
+
+  const openNewFolderForm = useCallback((sessionToMove?: string) => {
+    pendingMoveSessionRef.current = sessionToMove ?? null;
+    setNewFolderCwd(selectedCwd ?? loadLastCustomCwd() ?? selectedProject?.root ?? "");
+    setNewFolderName("");
+    setNewFolderError(null);
+    setCreatingFolder(true);
+    setEditingProjectId(null);
+    setMoveMenu(null);
+    requestAnimationFrame(() => newFolderInputRef.current?.focus());
+  }, [selectedProject, selectedCwd]);
+
+  const commitNewFolder = useCallback(() => {
+    const name = newFolderName.trim();
+    if (!name) {
+      setNewFolderError(t("sidebar.folderNameRequired"));
+      return;
+    }
+    const cwd = (newFolderCwd.trim() || selectedCwd || loadLastCustomCwd() || selectedProject?.root || "");
+    const folder: SessionFolder = {
+      id: makeFolderId(),
+      name: name.slice(0, 80),
+      cwd,
+      createdAt: Date.now(),
+    };
+    setFolders((prev) => (prev.length >= 60 ? prev : [...prev, folder]));
+    setCollapsedProjects((prev) => ({ ...prev, [`folder:${folder.id}`]: false }));
+    const pendingMove = pendingMoveSessionRef.current;
+    pendingMoveSessionRef.current = null;
+    if (pendingMove) setFolderAssignments((prev) => assignSessionFolder(prev, pendingMove, folder.id));
+    setCreatingFolder(false);
+    setNewFolderName("");
+    setNewFolderError(null);
+    setRecentFolderId(folder.id);
+    if (cwd) setSelectedCwd(cwd);
+    setActiveFolderId(folder.id);
+  }, [newFolderName, newFolderCwd, selectedCwd, selectedProject, t]);
+
+  const toggleProject = useCallback((project: SidebarProject) => {
+    if (project.kind === "folder") {
+      if (project.cwd) setSelectedCwd(project.cwd);
+      setActiveFolderId(project.folderId ?? null);
+    }
+    setCollapsedProjects((prev) => ({ ...prev, [project.id]: !prev[project.id] }));
+  }, []);
+
+  const createSessionInProject = useCallback(async (project: SidebarProject) => {
+    if (project.kind !== "folder" || !onNewSession) return;
+    let cwd = project.cwd || selectedCwd || "";
+    if (!cwd) {
+      try {
+        const res = await fetch("/api/default-cwd", { method: "POST" });
+        const data = await res.json() as { cwd?: string };
+        if (data.cwd) cwd = data.cwd;
+      } catch {
+        // fall through; without a cwd no session can start
+      }
+    }
+    if (!cwd) return;
+    if (project.folderId && !project.cwd) {
+      setFolders((prev) => prev.map((folder) => (
+        folder.id === project.folderId && !folder.cwd ? { ...folder, cwd } : folder
+      )));
+    }
+    setSelectedCwd(cwd);
+    setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
+    if (project.folderId) {
+      setActiveFolderId(project.folderId);
+      pendingFolderAssignRef.current = {
+        folderId: project.folderId,
+        cwd,
+        knownIds: new Set(allSessions.map((session) => session.id)),
+        at: Date.now(),
+      };
+    }
+    const tempId = typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    onNewSession(tempId, cwd);
+  }, [onNewSession, selectedCwd, allSessions]);
+
+  const startRenameProject = useCallback((project: SidebarProject) => {
+    if (project.kind !== "folder") return;
+    setEditingProjectId(project.id);
+    setEditingProjectName(project.name);
+    setCreatingFolder(false);
+  }, []);
+
+  const commitRenameProject = useCallback((project: SidebarProject) => {
+    const name = editingProjectName.trim();
+    setEditingProjectId(null);
+    if (!name || project.kind !== "folder" || !project.folderId) return;
+    setFolders((prev) => prev.map((folder) => (
+      folder.id === project.folderId ? { ...folder, name: name.slice(0, 80) } : folder
+    )));
+  }, [editingProjectName]);
+
+  const deleteProjectFolder = useCallback((project: SidebarProject) => {
+    if (project.kind !== "folder" || !project.folderId) return;
+    if (!window.confirm(t("sidebar.deleteFolderConfirm", { name: project.name }))) return;
+    const folderId = project.folderId;
+    setFolders((prev) => prev.filter((folder) => folder.id !== folderId));
+    setFolderAssignments((prev) => {
+      const next: Record<string, string> = {};
+      for (const [sessionId, assigned] of Object.entries(prev)) {
+        if (assigned !== folderId) next[sessionId] = assigned;
+      }
+      return next;
+    });
+    setActiveFolderId((current) => (current === folderId ? null : current));
+    setEditingProjectId(null);
+  }, [t]);
+
+  const moveSessionToFolder = useCallback((sessionId: string, folderId: string | null) => {
+    setFolderAssignments((prev) => assignSessionFolder(prev, sessionId, folderId));
+  }, []);
+
+  const handleMoveClick = useCallback((sessionId: string, event: React.MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    setMoveMenu({ sessionId, x: event.clientX, y: event.clientY });
+  }, []);
+
+  const assignPair = useCallback((
+    sessionId: string,
+    groupId: number | null,
+    seat: "master" | "slave" | null,
+  ) => {
+    const next = assignSessionSeat(storageScope, sessionId, groupId, seat, browserPinStorage());
+    setPairGroups(next);
+    notifyPairChange();
+    setPairMenu(null);
+  }, [storageScope]);
+
+  const handlePairClick = useCallback((sessionId: string, event: React.MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    setPairMenu({ sessionId, x: event.clientX, y: event.clientY });
+  }, []);
+
+  const renderFamilyRow = (family: SessionFamily, keyPrefix: string, nested = false) => {
+    const familySessions = [family.root, ...family.subagents];
+    const displaySession = family.latestModified === family.root.modified
+      ? family.root
+      : { ...family.root, modified: family.latestModified };
+    const seat = seatInfo(pairGroups, family.root.id);
+    return (
+      <SessionItem
+        key={`${keyPrefix}:${family.root.id}`}
+        variant="tree"
+        nested={nested}
+        session={displaySession}
+        isSelected={familySessions.some((session) => session.id === selectedSessionId)}
+        isRunning={familySessions.some((session) => runningSessionIds.has(session.id))}
+        isUnread={familySessions.some((session) => unreadSessionIds.has(session.id))}
+        isPinned={familySessions.some((session) => pinnedIds.includes(session.id))}
+        pairSeat={seat?.seat ?? null}
+        pairLabel={seat?.label ?? null}
+        onPairClick={(event) => handlePairClick(family.root.id, event)}
+        onTogglePin={() => {
+          const storage = browserPinStorage();
+          const next = familySessions.some((session) => pinnedIds.includes(session.id))
+            ? unpinSession(storageScope, family.root.id, storage)
+            : pinSession(storageScope, family.root.id, storage);
+          setPinnedIds(next);
+        }}
+        onClick={() => handleSelectSessionFromList(family.root)}
+        onMoveClick={(event) => handleMoveClick(family.root.id, event)}
+        onDragStart={(event) => {
+          event.dataTransfer.setData("application/x-pi-session", family.root.id);
+          event.dataTransfer.effectAllowed = "move";
+        }}
+        onRenamed={() => { void loadSessions(false, true); }}
+        onDeleted={(id) => {
+          setAllSessions((current) => current.filter((row) => (
+            row.id !== id
+            && !(row.relation?.kind === "subagent" && row.relation.parentSessionId === id)
+          )));
+          onSessionDeleted?.(id);
+        }}
+        onDeleteFailed={() => { void loadSessions(false, false, true); }}
+        onDeleteSettled={() => { void loadSessions(false, false, true); }}
+      />
+    );
+  };
 
   return (
     <div
@@ -1409,211 +1858,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               </svg>
             </button>
           </div>
-        </div>
-
-        {/* CWD picker */}
-        <div ref={dropdownRef} style={{ position: "relative" }}>
-          <button
-            onClick={() => setDropdownOpen((v) => !v)}
-            title={selectedProject?.root ?? selectedCwd ?? ""}
-            style={{
-              width: "100%",
-              display: "flex",
-              alignItems: "center",
-              padding: "6px 10px",
-              background: selectedCwd ? "var(--bg-hover)" : "rgba(37,99,235,0.06)",
-              border: selectedCwd ? "1px solid var(--border)" : "1px solid rgba(37,99,235,0.4)",
-              borderRadius: 7,
-              cursor: "pointer",
-              fontSize: 12,
-              color: "var(--text)",
-              textAlign: "left",
-              transition: "border-color 0.15s, background 0.15s",
-            }}
-          >
-            {selectedCwd ? (
-              <PathLabel
-                text={displayCwd(selectedProject?.root ?? selectedCwd, homeDir)}
-                style={{
-                  flex: 1,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  color: "var(--text)",
-                }}
-              />
-            ) : (
-              <span
-                style={{
-                  flex: 1,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  color: "var(--text-dim)",
-                }}
-              >
-                 {initialSessionId && !restoredRef.current ? "" : t("sidebar.selectProject")}
-              </span>
-            )}
-            {hasOtherWorkspaceActivity && (
-              <span
-                title={t("sidebar.newActivity")}
-                aria-label={t("sidebar.newActivity")}
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  flexShrink: 0,
-                  marginLeft: 6,
-                  background: "var(--accent)",
-                }}
-              />
-            )}
-          </button>
-
-          <AnimatedDropdown
-            open={dropdownOpen}
-            style={{
-              position: "absolute",
-              top: "calc(100% + 4px)",
-              left: 0,
-              right: 0,
-              zIndex: 100,
-              background: "var(--bg)",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              boxShadow: "0 6px 20px rgba(0,0,0,0.10)",
-              overflow: "hidden",
-            }}
-          >
-              {showProjectFilter && (
-                <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
-                  <input
-                    value={projectFilter}
-                    onChange={(e) => setProjectFilter(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        setProjectFilter("");
-                        setDropdownOpen(false);
-                      }
-                    }}
-                     placeholder={t("sidebar.filterProjects")}
-                    autoFocus
-                    style={{
-                      width: "100%",
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
-                      padding: "5px 8px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 5,
-                      outline: "none",
-                      background: "var(--bg)",
-                      color: "var(--text)",
-                      boxSizing: "border-box",
-                    }}
-                  />
-                </div>
-              )}
-              <div style={{ maxHeight: "min(50vh, 380px)", overflowY: "auto" }}>
-                {visibleProjects.map((project) => (
-                  <button
-                    key={project.key}
-                    onClick={() => {
-                      setSelectedCwd(project.root);
-                      setProjectFilter("");
-                      setCustomPathOpen(false);
-                      setCustomPathError(null);
-                      setDropdownOpen(false);
-                    }}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 7,
-                      width: "100%",
-                      padding: "8px 10px",
-                      background: "var(--bg)",
-                      border: "none",
-                      borderBottom: "1px solid var(--border)",
-                      color: project.key === selectedProject?.key ? "var(--text)" : "var(--text-muted)",
-                      cursor: "pointer",
-                      textAlign: "left",
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                    title={project.root}
-                  >
-                    {project.key === selectedProject?.key && (
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                        <polyline points="1.5 5 4 7.5 8.5 2.5" />
-                      </svg>
-                    )}
-                    {project.key !== selectedProject?.key && <span style={{ width: 10, flexShrink: 0 }} />}
-                    <PathLabel text={displayCwd(project.root, homeDir)} style={{ flex: 1 }} />
-                    {showProjectActivity(projectActivity.get(project.key), t)}
-                  </button>
-                ))}
-                {visibleProjects.length === 0 && projectFilter.trim() && (
-                   <div style={{ padding: "8px 10px", fontSize: 11, color: "var(--text-dim)" }}>{t("sidebar.noMatchingProjects")}</div>
-                )}
-              </div>
-
-              {/* Default cwd shortcut */}
-              {!customPathOpen && (
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleDefaultCwd(); }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                    width: "100%",
-                    padding: "8px 10px",
-                    background: "none",
-                    border: "none",
-                    borderTop: visibleProjects.length > 0 ? "1px solid var(--border)" : "none",
-                    color: "var(--text-muted)",
-                    cursor: "pointer",
-                    textAlign: "left",
-                    fontSize: 11,
-                  }}
-                >
-                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                    <path d="M1 3A1 1 0 0 1 2 2H4L5 3.5H8.5a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 1 8V3Z" />
-                  </svg>
-                   <span>{t("sidebar.useDefaultDirectory")}</span>
-                </button>
-              )}
-
-              {/* Custom path directory picker */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCustomPathClick();
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  width: "100%",
-                  padding: "8px 10px",
-                  background: "none",
-                  border: "none",
-                  color: "var(--text-muted)",
-                  cursor: "pointer",
-                  textAlign: "left",
-                  fontSize: 11,
-                }}
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" style={{ flexShrink: 0 }}>
-                  <line x1="5" y1="1" x2="5" y2="9" />
-                  <line x1="1" y1="5" x2="9" y2="5" />
-                </svg>
-                <span>{t("sidebar.customPath")}</span>
-              </button>
-          </AnimatedDropdown>
         </div>
 
         {sessionSearchOpen && (
@@ -2011,7 +2255,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             flex: "1 1 auto",
             minHeight: 0,
             overflowY: "auto",
-            padding: "0",
+            padding: "4px 0 10px",
           }}
         >
         {loading && (
@@ -2024,98 +2268,447 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             {error}
           </div>
         )}
-        {!loading && !error && sessionFamilies.length === 0 && (
+        {!loading && !error && projectViews.length === 0 && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
             {t("sidebar.noSessions")}
           </div>
         )}
-        {sessionFamilies.length > 0 && (
-          <div
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "2px 12px 4px" }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-dim)", letterSpacing: "0.05em" }}>
+            {t("sidebar.projects")}
+          </span>
+          <button
+            type="button"
+            onClick={() => openNewFolderForm()}
+            title={t("sidebar.newProject")}
+            aria-label={t("sidebar.newProject")}
             style={{
-              position: "relative",
-              height: sessionFamilies.length * SESSION_LIST_ITEM_HEIGHT + (showGroupGap ? SESSION_GROUP_GAP : 0),
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+              width: 22, height: 22, padding: 0,
+              borderRadius: 6,
+              border: "none",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              fontSize: 17,
+              lineHeight: 1,
             }}
           >
-            {showGroupGap && (
-              <div
-                aria-hidden="true"
+            +
+          </button>
+        </div>
+        {creatingFolder && (
+          <div style={{ margin: "2px 8px 8px", padding: 8, borderRadius: 10, border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--border))", background: "var(--bg)", boxShadow: "0 2px 8px rgba(0,0,0,0.04)" }}>
+            <div style={{ display: "flex", gap: 5 }}>
+              <input
+                ref={newFolderInputRef}
+                value={newFolderName}
+                onChange={(event) => { setNewFolderName(event.target.value); setNewFolderError(null); }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") commitNewFolder();
+                  if (event.key === "Escape") { pendingMoveSessionRef.current = null; setCreatingFolder(false); setNewFolderError(null); }
+                }}
+                placeholder={t("sidebar.projectName")}
+                maxLength={80}
                 style={{
-                  position: "absolute",
-                  top: pinnedCount * SESSION_LIST_ITEM_HEIGHT,
-                  left: 10,
-                  right: 10,
-                  height: SESSION_GROUP_GAP,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  color: "var(--text-dim)",
-                  fontSize: 10,
-                  letterSpacing: "0.04em",
-                  borderTop: "1px solid var(--border)",
-                  paddingTop: 4,
-                  pointerEvents: "none",
+                  flex: 1, minWidth: 0, boxSizing: "border-box", height: 30,
+                  padding: "0 8px", borderRadius: 7,
+                  border: "1px solid var(--border)", background: "var(--bg)",
+                  color: "var(--text)", fontSize: 12, outline: "none",
+                }}
+              />
+              <button
+                type="button"
+                onClick={commitNewFolder}
+                style={{
+                  height: 30, padding: "0 11px", borderRadius: 7,
+                  border: "none", background: "var(--accent)",
+                  color: "var(--accent-contrast)", cursor: "pointer", fontSize: 12, fontWeight: 600,
+                  flexShrink: 0,
                 }}
               >
-                <span>{t("sidebar.unpinnedGroup")}</span>
-              </div>
+                {t("sidebar.create")}
+              </button>
+              <button
+                type="button"
+                onClick={() => { pendingMoveSessionRef.current = null; setCreatingFolder(false); setNewFolderError(null); }}
+                title={t("sidebar.cancel")}
+                aria-label={t("sidebar.cancel")}
+                style={{ width: 30, height: 30, padding: 0, borderRadius: 7, border: "1px solid var(--border)", background: "var(--bg)", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
+              >
+                ×
+              </button>
+            </div>
+            {newFolderError && (
+              <div style={{ marginTop: 5, fontSize: 11, color: "#ef4444" }}>{newFolderError}</div>
             )}
-            {virtualIndices.map((index) => {
-              const family = sessionFamilies[index];
-              const familySessions = [family.root, ...family.subagents];
-              const displaySession = family.latestModified === family.root.modified
-                ? family.root
-                : { ...family.root, modified: family.latestModified };
-              // Bubble blur after the input's save handler before unpinning the row.
-              return (
-                <div
-                  key={family.root.id}
-                  onFocus={() => setFocusedSessionId(family.root.id)}
-                  onBlur={() => setFocusedSessionId(null)}
-                  className="session-row-slot"
-                  style={{ position: "absolute", top: rowTop(index), left: 0, right: 0 }}
-                >
-                  <SessionItem
-                    session={displaySession}
-                    isSelected={familySessions.some((session) => session.id === selectedSessionId)}
-                    isRunning={familySessions.some((session) => runningSessionIds.has(session.id))}
-                    isUnread={familySessions.some((session) => unreadSessionIds.has(session.id))}
-                    isPinned={familySessions.some((session) => pinnedIds.includes(session.id))}
-                    pairSeat={seatOf(sessionPair, family.root.id)}
-                    onCycleSeat={() => {
-                      const next = cycleSeat(sessionPair, family.root.id);
-                      writePair(storageScope, next, browserPinStorage());
-                      notifyPairChange();
-                      setSessionPair(next);
-                    }}
-                    onTogglePin={() => {
-                      const storage = browserPinStorage();
-                      // A family is pinned when any member is (a fork of a pinned
-                      // session stays pinned); toggling always writes the root id.
-                      const next = familySessions.some((session) => pinnedIds.includes(session.id))
-                        ? unpinSession(storageScope, family.root.id, storage)
-                        : pinSession(storageScope, family.root.id, storage);
-                      setPinnedIds(next);
-                    }}
-                    onClick={() => handleSelectSessionFromList(family.root)}
-                    onRenamed={() => { void loadSessions(false, true); }}
-                    onDeleted={(id) => {
-                      setAllSessions((current) => current.filter((row) => (
-                        row.id !== id
-                        && !(row.relation?.kind === "subagent" && row.relation.parentSessionId === id)
-                      )));
-                      onSessionDeleted?.(id);
-                    }}
-                    onDeleteFailed={() => { void loadSessions(false, false, true); }}
-                    onDeleteSettled={() => { void loadSessions(false, false, true); }}
-                  />
-                </div>
-              );
-            })}
           </div>
         )}
+        {projectViews.map((project) => {
+          const collapsed = Boolean(collapsedProjects[project.id]) && editingProjectId !== project.id;
+          const showAll = Boolean(expandedProjects[project.id]);
+          const visibleFamilies = showAll ? project.families : project.families.slice(0, PROJECT_SESSION_PREVIEW);
+          const hiddenCount = project.families.length - visibleFamilies.length;
+          const containsSelected = project.families.some((family) => (
+            family.root.id === selectedSessionId
+            || family.subagents.some((subagent) => subagent.id === selectedSessionId)
+          ));
+          const isDropTarget = dragOverProjectId === project.id;
+          const running = project.families.reduce((count, family) => (
+            count + familySessionIds(family).filter((id) => runningSessionIds.has(id)).length
+          ), 0);
+          const unread = project.families.reduce((count, family) => (
+            count + familySessionIds(family).filter((id) => unreadSessionIds.has(id)).length
+          ), 0);
+          const isEditing = editingProjectId === project.id;
+          const isUnassigned = project.kind === "unassigned";
+          const isRecent = Boolean(project.folderId && recentFolderId === project.folderId);
+          return (
+            <div
+              key={project.id}
+              onDragOver={(event) => {
+                if (!event.dataTransfer.types.includes("application/x-pi-session")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                if (dragOverProjectId !== project.id) setDragOverProjectId(project.id);
+              }}
+              onDragLeave={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                setDragOverProjectId((current) => (current === project.id ? null : current));
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                const sessionId = event.dataTransfer.getData("application/x-pi-session");
+                if (sessionId) {
+                  moveSessionToFolder(sessionId, project.kind === "folder" && project.folderId ? project.folderId : null);
+                }
+                setDragOverProjectId(null);
+              }}
+              style={{
+                margin: "1px 6px",
+                borderRadius: 10,
+                background: isDropTarget
+                  ? "color-mix(in srgb, var(--accent) 14%, transparent)"
+                  : isRecent
+                    ? "color-mix(in srgb, var(--accent) 6%, transparent)"
+                    : "transparent",
+                transition: "background 0.12s",
+              }}
+            >
+              <div
+                className="project-row"
+                onClick={() => toggleProject(project)}
+                title={project.kind === "folder" ? (project.cwd || project.name) : project.name}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  minHeight: 32,
+                  padding: "2px 4px 2px 2px",
+                  borderRadius: 9,
+                  cursor: "pointer",
+                  background: containsSelected && collapsed ? "var(--bg-hover)" : "transparent",
+                }}
+              >
+                <span style={{ display: "inline-flex", width: 16, height: 16, alignItems: "center", justifyContent: "center", color: "var(--text-dim)", flexShrink: 0, transform: collapsed ? "rotate(-90deg)" : "none", transition: "transform 0.12s" }}>
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="2 3.5 5 6.5 8 3.5" />
+                  </svg>
+                </span>
+                {isUnassigned ? (
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: "var(--text-dim)" }}>
+                    <path d="M4 13l2.5-7h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5Z" />
+                    <path d="M4 13h5l1 2h4l1-2h5" />
+                  </svg>
+                ) : (
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: isRecent ? "var(--accent)" : "var(--text-muted)" }}>
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+                  </svg>
+                )}
+                {isEditing ? (
+                  <input
+                    value={editingProjectName}
+                    onChange={(event) => setEditingProjectName(event.target.value)}
+                    onClick={(event) => event.stopPropagation()}
+                    onBlur={() => commitRenameProject(project)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") commitRenameProject(project);
+                      if (event.key === "Escape") setEditingProjectId(null);
+                    }}
+                    autoFocus
+                    maxLength={80}
+                    style={{
+                      flex: 1, minWidth: 0, height: 24, padding: "0 5px",
+                      borderRadius: 5, border: "1px solid var(--accent)",
+                      background: "var(--bg)", color: "var(--text)", fontSize: 12, outline: "none",
+                    }}
+                  />
+                ) : (
+                  <span style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    fontSize: 13,
+                    fontWeight: containsSelected ? 600 : 500,
+                    color: isUnassigned ? "var(--text-muted)" : "var(--text)",
+                  }}>
+                    {project.name}
+                  </span>
+                )}
+                {isRecent && (
+                  <span style={{
+                    flexShrink: 0,
+                    fontSize: 9,
+                    fontWeight: 700,
+                    color: "var(--accent)",
+                    background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+                    padding: "1px 5px",
+                    borderRadius: 99,
+                    letterSpacing: "0.03em",
+                  }}>
+                    {t("sidebar.newBadge")}
+                  </span>
+                )}
+                {showProjectActivity({ running, unread }, t)}
+                {!isUnassigned && (
+                  <span className="project-row-actions" style={{ display: "inline-flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={(event) => { event.stopPropagation(); startRenameProject(project); }}
+                      title={t("sidebar.rename")}
+                      aria-label={t("sidebar.rename")}
+                      className="project-action-btn"
+                      style={projectActionButton}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => { event.stopPropagation(); deleteProjectFolder(project); }}
+                      title={t("sidebar.deleteFolder")}
+                      aria-label={t("sidebar.deleteFolder")}
+                      className="project-action-btn"
+                      style={projectActionButton}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      </svg>
+                    </button>
+                  </span>
+                )}
+              </div>
+              {!collapsed && (
+                <div style={{ paddingBottom: 4 }}>
+                  {visibleFamilies.map((family) => renderFamilyRow(family, project.id, true))}
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedProjects((prev) => ({ ...prev, [project.id]: true }))}
+                      style={{
+                        display: "block", width: "calc(100% - 28px)", textAlign: "left",
+                        margin: "2px 0 2px 22px", padding: "4px 8px", borderRadius: 7,
+                        border: "none", background: "transparent",
+                        color: "var(--text-dim)", cursor: "pointer", fontSize: 11,
+                      }}
+                    >
+                      {t("sidebar.showMoreSessions", { count: hiddenCount })}
+                    </button>
+                  )}
+                  {showAll && project.families.length > PROJECT_SESSION_PREVIEW && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedProjects((prev) => ({ ...prev, [project.id]: false }))}
+                      style={{
+                        display: "block", width: "calc(100% - 28px)", textAlign: "left",
+                        margin: "2px 0 2px 22px", padding: "4px 8px", borderRadius: 7,
+                        border: "none", background: "transparent",
+                        color: "var(--text-dim)", cursor: "pointer", fontSize: 11,
+                      }}
+                    >
+                      {t("sidebar.showFewerSessions")}
+                    </button>
+                  )}
+                  {!isUnassigned && (
+                    <button
+                      type="button"
+                      className="project-new-session"
+                      onClick={() => { void createSessionInProject(project); }}
+                      title={t("sidebar.newSessionTitle", { path: project.cwd || project.name })}
+                      style={{
+                        display: "flex", alignItems: "center", gap: 6,
+                        width: "calc(100% - 28px)", margin: "2px 0 2px 22px",
+                        padding: "5px 8px", borderRadius: 8,
+                        border: "1px dashed transparent", background: "transparent",
+                        color: "var(--text-dim)", cursor: "pointer", fontSize: 12, textAlign: "left",
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", width: 16, height: 16, alignItems: "center", justifyContent: "center", fontSize: 15, lineHeight: 1, flexShrink: 0 }}>+</span>
+                      {project.families.length === 0 ? t("sidebar.newFirstSession") : t("sidebar.newSession")}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
         </div>
         </SessionSearch>
       </div>
+
+      {moveMenu && typeof document !== "undefined" && createPortal(
+        <div
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setMoveMenu(null); }}
+          style={{ position: "fixed", inset: 0, zIndex: 1990 }}
+        >
+          <div
+            role="menu"
+            style={{
+              position: "absolute",
+              left: Math.max(8, Math.min(moveMenu.x, window.innerWidth - 236)),
+              top: Math.max(8, Math.min(moveMenu.y, window.innerHeight - 300)),
+              width: 224,
+              maxHeight: 320,
+              overflowY: "auto",
+              padding: 4,
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+              boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
+            }}
+          >
+            <div style={{ padding: "5px 8px", fontSize: 11, color: "var(--text-dim)" }}>{t("sidebar.moveToProject")}</div>
+            <button
+              type="button"
+              onClick={() => { moveSessionToFolder(moveMenu.sessionId, null); setMoveMenu(null); }}
+              className="move-menu-item"
+              style={moveMenuItem}
+            >
+              {t("sidebar.autoWorkspaceGroup")}
+            </button>
+            {folders.map((folder) => (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => { moveSessionToFolder(moveMenu.sessionId, folder.id); setMoveMenu(null); }}
+                className="move-menu-item"
+                style={moveMenuItem}
+                title={folder.cwd}
+              >
+                {folder.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => { const sessionId = moveMenu.sessionId; setMoveMenu(null); openNewFolderForm(sessionId); }}
+              className="move-menu-item"
+              style={{ ...moveMenuItem, color: "var(--accent)", borderTop: "1px solid var(--border)", marginTop: 3 }}
+            >
+              + {t("sidebar.newProject")}
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {pairMenu && typeof document !== "undefined" && createPortal(
+        <div
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setPairMenu(null); }}
+          style={{ position: "fixed", inset: 0, zIndex: 1990 }}
+        >
+          <div
+            role="menu"
+            aria-label={t("pair.menuTitle")}
+            style={{
+              position: "absolute",
+              left: Math.max(8, Math.min(pairMenu.x, window.innerWidth - 252)),
+              top: Math.max(8, Math.min(pairMenu.y, window.innerHeight - 340)),
+              width: 240,
+              maxHeight: 340,
+              overflowY: "auto",
+              padding: 6,
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: 12,
+              boxShadow: "0 12px 32px rgba(0,0,0,0.18)",
+            }}
+          >
+            <div style={{ padding: "4px 6px 6px", fontSize: 11, fontWeight: 600, color: "var(--text-dim)", letterSpacing: "0.04em" }}>
+              {t("pair.menuTitle")}
+            </div>
+            {pairGroups.length === 0 && (
+              <div style={{ padding: "2px 6px 6px", fontSize: 11, color: "var(--text-dim)" }}>
+                {t("pair.emptyHint")}
+              </div>
+            )}
+            {pairGroups.map((group, index) => {
+              const n = index + 1;
+              const current = seatInfo(pairGroups, pairMenu.sessionId);
+              const inThisGroup = current?.group.id === group.id;
+              return (
+                <div key={group.id} style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 6px" }}>
+                  <span style={{ width: 52, flexShrink: 0, fontSize: 10.5, color: "var(--text-dim)" }}>
+                    {t("pair.group", { n })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => assignPair(pairMenu.sessionId, group.id, "master")}
+                    className={`pair-seat-button${inThisGroup && current?.seat === "master" ? " active master" : ""}`}
+                  >
+                    M{n}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => assignPair(pairMenu.sessionId, group.id, "slave")}
+                    className={`pair-seat-button${inThisGroup && current?.seat === "slave" ? " active slave" : ""}`}
+                  >
+                    S{n}
+                  </button>
+                  <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--text-dim)", whiteSpace: "nowrap" }}>
+                    {group.criticId && group.workerId ? t("pair.paired") : t("pair.incomplete")}
+                  </span>
+                </div>
+              );
+            })}
+            {pairGroups.length < MAX_PAIR_GROUPS && (
+              <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 6px 4px", marginTop: 3, borderTop: "1px solid var(--border)" }}>
+                <span style={{ flex: 1, fontSize: 10.5, color: "var(--text-dim)" }}>
+                  {t("pair.newGroup", { n: pairGroups.length + 1 })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => assignPair(pairMenu.sessionId, null, "master")}
+                  className="pair-seat-button"
+                >
+                  M{pairGroups.length + 1}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => assignPair(pairMenu.sessionId, null, "slave")}
+                  className="pair-seat-button"
+                >
+                  S{pairGroups.length + 1}
+                </button>
+              </div>
+            )}
+            {seatInfo(pairGroups, pairMenu.sessionId) && (
+              <button
+                type="button"
+                onClick={() => assignPair(pairMenu.sessionId, null, null)}
+                className="move-menu-item"
+                style={{ ...moveMenuItem, color: "var(--text-muted)", borderTop: "1px solid var(--border)", marginTop: 4 }}
+              >
+                {t("pair.clear")}
+              </button>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
 
       {explorerOpen && (selectedCwdProp || selectedCwd) && (
         <div
@@ -2425,8 +3018,13 @@ function SessionItem({
   isUnread,
   isPinned = false,
   pairSeat = null,
-  onCycleSeat,
+  pairLabel = null,
+  variant = "default",
+  nested = false,
+  onPairClick,
   onTogglePin,
+  onMoveClick,
+  onDragStart,
   onClick,
   onRenamed,
   onDeleted,
@@ -2443,8 +3041,13 @@ function SessionItem({
   isUnread?: boolean;
   isPinned?: boolean;
   pairSeat?: "master" | "slave" | null;
-  onCycleSeat?: () => void;
+  pairLabel?: string | null;
+  variant?: "default" | "tree";
+  nested?: boolean;
+  onPairClick?: (event: React.MouseEvent) => void;
   onTogglePin?: () => void;
+  onMoveClick?: (event: React.MouseEvent) => void;
+  onDragStart?: (event: React.DragEvent<HTMLDivElement>) => void;
   onClick: () => void;
   onRenamed?: () => void;
   onDeleted?: (id: string) => void;
@@ -2477,6 +3080,8 @@ function SessionItem({
   // it as the auto-name fallback, mirroring MessageView's rendering.
   const displayFirstMessage = skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
   const title = session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12);
+  const isTree = variant === "tree";
+  const actionSize = isTree ? 22 : 32;
 
   const startRename = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2566,22 +3171,28 @@ function SessionItem({
       onContextMenu={confirmDelete || renaming ? undefined : handleContextMenu}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); }}
+      draggable={!confirmDelete && !renaming && Boolean(onDragStart)}
+      onDragStart={(event) => onDragStart?.(event)}
       style={{
-        height: SESSION_LIST_ITEM_HEIGHT,
+        height: variant === "tree" ? PROJECT_SESSION_ROW_HEIGHT : SESSION_LIST_ITEM_HEIGHT,
+        margin: variant === "tree" ? "0 6px" : undefined,
+        borderRadius: variant === "tree" ? 8 : 0,
         display: "flex",
         alignItems: "center",
-        paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
-        paddingRight: 8,
+        paddingLeft: variant === "tree" ? (nested ? 24 : 8) + depth * 12 : depth > 0 ? depth * 12 + 14 : 14,
+        paddingRight: variant === "tree" ? 5 : 8,
         cursor: confirmDelete || renaming ? "default" : "pointer",
         background: confirmDelete
           ? "rgba(239,68,68,0.06)"
           : isSelected ? "var(--bg-selected)" : hovered ? "var(--bg-hover)" : "transparent",
-        borderLeft: confirmDelete
-          ? "2px solid #ef4444"
-          : isSelected ? "2px solid var(--accent)" : "2px solid transparent",
+        borderLeft: variant === "tree"
+          ? "none"
+          : confirmDelete
+            ? "2px solid #ef4444"
+            : isSelected ? "2px solid var(--accent)" : "2px solid transparent",
         transition: "background 0.1s",
         opacity: deleting ? 0.5 : 1,
-        gap: 6,
+        gap: variant === "tree" ? 5 : 6,
         overflow: "hidden",
       }}
     >
@@ -2667,8 +3278,8 @@ function SessionItem({
                 alignItems: "center",
                 gap: 5,
                 minWidth: 0,
-                fontSize: 12,
-                fontWeight: isSelected ? 500 : 400,
+                fontSize: isTree ? 12.5 : 12,
+                fontWeight: isSelected && !isTree ? 500 : isTree && isSelected ? 600 : 400,
                 lineHeight: 1.4,
                 color: "var(--text)",
               }}
@@ -2678,6 +3289,7 @@ function SessionItem({
                 {isPinned ? "📌 " : ""}{title}
               </span>
             </div>
+            {!isTree && (
             <div style={{ marginTop: 2, display: "flex", alignItems: "center", gap: 8, color: "var(--text-dim)", fontSize: 11, minWidth: 0 }}>
               {isRunning ? (
                 <RunningSessionIndicator />
@@ -2704,7 +3316,20 @@ function SessionItem({
                 </span>
               )}
             </div>
+            )}
           </div>
+
+          {isTree && (
+            <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", color: "var(--text-dim)", fontSize: 10.5 }}>
+              {isRunning ? (
+                <RunningSessionIndicator />
+              ) : isUnread ? (
+                <UnreadSessionIndicator />
+              ) : hovered ? null : (
+                <span title={formatAbsoluteTime(session.modified, locale)}>{formatRelativeTime(session.modified, locale)}</span>
+              )}
+            </span>
+          )}
 
           {/* Collapse toggle — always visible when has children */}
           {hasChildren && (
@@ -2726,28 +3351,64 @@ function SessionItem({
             </button>
           )}
 
-          {(pairSeat || (hovered && !session.transient)) && onCycleSeat ? (
+          {(pairSeat || (hovered && !session.transient)) && onPairClick ? (
             <button
               onClick={(event) => {
                 event.stopPropagation();
-                onCycleSeat();
+                onPairClick(event);
               }}
-              title={pairSeat === "master" ? t("pair.master") : pairSeat === "slave" ? t("pair.slave") : t("pair.roleEmpty")}
+              title={pairSeat && pairLabel
+                ? t("pair.seatLabel", { label: pairLabel })
+                : t("pair.roleEmpty")}
+              aria-label={pairSeat && pairLabel
+                ? t("pair.seatLabel", { label: pairLabel })
+                : t("pair.roleEmpty")}
+              className={`pair-badge${pairSeat ? ` is-${pairSeat}` : ""}`}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "center",
-                width: 22, height: 22, padding: 0, flexShrink: 0,
-                background: "none", border: "1px solid var(--border)",
-                borderRadius: 4, color: pairSeat ? "var(--accent)" : "var(--text-muted)",
-                cursor: "pointer", fontSize: 11, fontWeight: 700,
+                minWidth: pairLabel ? 28 : 24, height: 22, padding: "0 5px", flexShrink: 0,
+                background: pairSeat
+                  ? `color-mix(in srgb, ${pairSeat === "master" ? "var(--accent)" : "var(--success, #3d9a6a)"} 14%, transparent)`
+                  : "transparent",
+                border: pairSeat ? "1px solid transparent" : "1px solid var(--border)",
+                borderRadius: 6,
+                color: pairSeat
+                  ? (pairSeat === "master" ? "var(--accent)" : "var(--success, #3d9a6a)")
+                  : "var(--text-muted)",
+                cursor: "pointer", fontSize: 10, fontWeight: 700, letterSpacing: "0.02em",
+                fontFamily: "var(--font-mono)",
               }}
             >
-              {pairSeat === "slave" ? "S" : "M"}
+              {pairLabel ?? "MS"}
             </button>
           ) : null}
 
           {/* Action buttons — shown on hover */}
           {hovered && !session.transient && (
-            <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+            <div style={{ display: "flex", gap: isTree ? 1 : 4, flexShrink: 0 }}>
+              {onMoveClick ? (
+                <button
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onMoveClick(event);
+                  }}
+                  title={t("sidebar.moveToProject")}
+                  aria-label={t("sidebar.moveToProject")}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    width: actionSize, height: actionSize, padding: 0,
+                    background: isTree ? "transparent" : "var(--bg-hover)",
+                    border: isTree ? "none" : "1px solid var(--border)",
+                    borderRadius: isTree ? 5 : 7,
+                    color: "var(--text-muted)", cursor: "pointer", flexShrink: 0,
+                  }}
+                >
+                  <svg width={isTree ? 12 : 14} height={isTree ? 12 : 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+                    <path d="M12 10v5M9.5 12.5h5" />
+                  </svg>
+                </button>
+              ) : null}
               {onTogglePin ? (
                 <button
                   onClick={(event) => {
@@ -2757,13 +3418,15 @@ function SessionItem({
                   title={isPinned ? t("sidebar.unpin") : t("sidebar.pin")}
                   style={{
                     display: "flex", alignItems: "center", justifyContent: "center",
-                    width: 32, height: 32, padding: 0,
-                    background: "var(--bg-hover)", border: "1px solid var(--border)",
-                    borderRadius: 7, color: isPinned ? "var(--accent)" : "var(--text-muted)",
+                    width: actionSize, height: actionSize, padding: 0,
+                    background: isTree ? "transparent" : "var(--bg-hover)",
+                    border: isTree ? "none" : "1px solid var(--border)",
+                    borderRadius: isTree ? 5 : 7,
+                    color: isPinned ? "var(--accent)" : "var(--text-muted)",
                     cursor: "pointer", flexShrink: 0,
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill={isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width={isTree ? 12 : 14} height={isTree ? 12 : 14} viewBox="0 0 24 24" fill={isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M16 3l5 5-5 1-4 8-2-2-5 5 5-5-2-2 8-4 1-5z" />
                   </svg>
                 </button>
@@ -2771,52 +3434,56 @@ function SessionItem({
               <button
                 onClick={startRename}
                 title={t("sidebar.rename")}
+                className={isTree ? "project-action-btn" : undefined}
                 style={{
                   display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: "var(--bg-hover)", border: "1px solid var(--border)",
-                  borderRadius: 7, color: "var(--text-muted)",
+                  width: actionSize, height: actionSize, padding: 0,
+                  background: isTree ? "transparent" : "var(--bg-hover)",
+                  border: isTree ? "none" : "1px solid var(--border)",
+                  borderRadius: isTree ? 5 : 7, color: "var(--text-muted)",
                   cursor: "pointer", flexShrink: 0,
                   transition: "background 0.12s, color 0.12s, border-color 0.12s",
                 }}
                 onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-selected)";
+                  e.currentTarget.style.background = isTree ? "var(--bg-hover)" : "var(--bg-selected)";
                   e.currentTarget.style.color = "var(--accent)";
-                  e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
+                  if (!isTree) e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
                 }}
                 onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
+                  e.currentTarget.style.background = isTree ? "transparent" : "var(--bg-hover)";
                   e.currentTarget.style.color = "var(--text-muted)";
-                  e.currentTarget.style.borderColor = "var(--border)";
+                  if (!isTree) e.currentTarget.style.borderColor = "var(--border)";
                 }}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg width={isTree ? 12 : 14} height={isTree ? 12 : 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
                 </svg>
               </button>
               <button
                 onClick={handleDeleteClick}
                 title={t("sidebar.deleteWithShiftClick")}
+                className={isTree ? "project-action-btn" : undefined}
                 style={{
                   display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: "var(--bg-hover)", border: "1px solid var(--border)",
-                  borderRadius: 7, color: "var(--text-muted)",
+                  width: actionSize, height: actionSize, padding: 0,
+                  background: isTree ? "transparent" : "var(--bg-hover)",
+                  border: isTree ? "none" : "1px solid var(--border)",
+                  borderRadius: isTree ? 5 : 7, color: "var(--text-muted)",
                   cursor: "pointer", flexShrink: 0,
                   transition: "background 0.12s, color 0.12s, border-color 0.12s",
                 }}
                 onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "rgba(239,68,68,0.08)";
+                  e.currentTarget.style.background = isTree ? "rgba(239,68,68,0.10)" : "rgba(239,68,68,0.08)";
                   e.currentTarget.style.color = "#ef4444";
-                  e.currentTarget.style.borderColor = "rgba(239,68,68,0.35)";
+                  if (!isTree) e.currentTarget.style.borderColor = "rgba(239,68,68,0.35)";
                 }}
                 onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
+                  e.currentTarget.style.background = isTree ? "transparent" : "var(--bg-hover)";
                   e.currentTarget.style.color = "var(--text-muted)";
-                  e.currentTarget.style.borderColor = "var(--border)";
+                  if (!isTree) e.currentTarget.style.borderColor = "var(--border)";
                 }}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg width={isTree ? 12 : 14} height={isTree ? 12 : 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="3 6 5 6 21 6" />
                   <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                   <path d="M10 11v6M14 11v6" />

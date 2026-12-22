@@ -29,7 +29,8 @@ import type { AppUpdateResponse } from "@/lib/api-types";
 import type { ToolEntry } from "@/lib/tool-presets";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
-import { commitPairDelivery, listUserTurns, mergePairDraft, nextPairSelection, notifyPairChange, otherSeat, PAIR_CHANGE_EVENT, readPair, seatOf, stripUnsentPack, writePair, type SessionPair, type UserTurn } from "@/lib/session-pair";
+import { commitPairDelivery, listUserTurns, mergePairDraft, nextPairSelection, notifyPairChange, otherSeat, PAIR_CHANGE_EVENT, readPairForSession, readPairGroupById, savePairGroup, seatOf, stripUnsentPack, type SessionPair, type SessionPairGroup, type UserTurn } from "@/lib/session-pair";
+import type { PlanEditorPatch } from "@/components/PlanClock";
 import { buildPairDraft, PAIR_RANGE_SHORT } from "@/lib/pair-context";
 import { getDraft, setDraft } from "@/lib/draft-store";
 import { latestAssistantUsage } from "@/lib/session-stats";
@@ -241,7 +242,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 }
 
 type ExtraRoundView = { taskIds: string[]; sentAt: string; ended: string };
-type PlanSlotView = { id: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" };
+type PlanSlotView = { id: string; title?: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" };
 type UltraLimitsView = {
   maxConcurrent: number;
   localMaxConcurrent: number;
@@ -270,15 +271,16 @@ function extraRoundsOf(value: unknown): ExtraRoundView[] {
 
 export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
-  const [sessionPair, setSessionPair] = useState<SessionPair | null>(null);
+  const [sessionPair, setSessionPair] = useState<SessionPairGroup | null>(null);
   const [pairHint, setPairHint] = useState<string | null>(null);
   useEffect(() => {
     const storage = typeof window === "undefined" ? null : window.localStorage;
-    setSessionPair(readPair(storageScope, storage));
-    const refresh = () => setSessionPair(readPair(storageScope, storage));
-    window.addEventListener(PAIR_CHANGE_EVENT, refresh);
-    return () => window.removeEventListener(PAIR_CHANGE_EVENT, refresh);
-  }, [storageScope]);
+    const sessionId = session?.id || "";
+    const load = () => setSessionPair(sessionId ? readPairForSession(storageScope, sessionId, storage) : null);
+    load();
+    window.addEventListener(PAIR_CHANGE_EVENT, load);
+    return () => window.removeEventListener(PAIR_CHANGE_EVENT, load);
+  }, [storageScope, session?.id]);
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = session?.relation?.kind !== "subagent";
 
@@ -490,13 +492,26 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       setPlanOn(!on);
     }
   }, [applyPlanView, planSessionId]);
-  const addPlan = useCallback(async (text: string, at: string) => {
+  const addPlan = useCallback(async (text: string, at: string, title?: string) => {
     const sessionId = await planSessionId();
     if (!sessionId || !at) return "time";
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ on: true, add: { text, at } }),
+      body: JSON.stringify({ on: true, add: { text, at, ...(title ? { title } : {}) } }),
+    }));
+    const data = await response.json().catch(() => null) as { error?: string; on?: boolean; slots?: PlanSlotView[] } | null;
+    if (!response.ok) return data?.error || "time";
+    if (data) applyPlanView(data);
+    return null;
+  }, [applyPlanView, planSessionId]);
+  const updatePlan = useCallback(async (id: string, patch: PlanEditorPatch) => {
+    const sessionId = await planSessionId();
+    if (!sessionId || !patch.at) return "time";
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: true, update: { id, ...patch } }),
     }));
     const data = await response.json().catch(() => null) as { error?: string; on?: boolean; slots?: PlanSlotView[] } | null;
     if (!response.ok) return data?.error || "time";
@@ -575,7 +590,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     : -1;
   const turnsByUserId = useMemo(() => new Map(userTurns.map((turn) => [turn.userEntryId, turn])), [userTurns]);
   const placePairDraft = useCallback(async (
-    pair: SessionPair,
+    pair: SessionPairGroup,
     sourceId: string,
     mode: "manual" | "auto",
     packId?: string,
@@ -587,7 +602,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     try {
       const packed = await buildPairDraft(sourceId, pair, title, packId);
       if (!packed) return;
-      const current = readPair(storageScope, window.localStorage) ?? pair;
+      const current = readPairGroupById(storageScope, pair.id, window.localStorage) ?? pair;
       if (mode === "auto" && (current.rangeStart?.[sourceId] || current.rangeEnd?.[sourceId])) return;
       if (current.sentThrough?.[sourceId] && packed.throughEntryId === current.sentThrough[sourceId]) return;
       if (
@@ -603,7 +618,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         value,
         images: getDraft(packed.targetId)?.images ?? [],
       });
-      const next: SessionPair = {
+      const next: SessionPairGroup = {
         ...current,
         pending: {
           packId: packed.packId,
@@ -613,7 +628,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           text: packed.text,
         },
       };
-      writePair(storageScope, next, window.localStorage);
+      savePairGroup(storageScope, next, window.localStorage);
       notifyPairChange();
       setSessionPair(next);
       if (mode === "manual") setPairHint(null);
@@ -635,12 +650,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       turn,
     );
     pairMarkRef.current = picked.lastClickedUserId;
-    const next: SessionPair = {
+    const next: SessionPairGroup = {
       ...sessionPair,
       rangeStart: { ...sessionPair.rangeStart, [id]: picked.startUserId },
       rangeEnd: { ...sessionPair.rangeEnd, [id]: picked.endThroughId },
     };
-    writePair(storageScope, next, window.localStorage);
+    savePairGroup(storageScope, next, window.localStorage);
     notifyPairChange();
     setSessionPair(next);
     if (picked.startUserId && picked.endThroughId) {
@@ -658,8 +673,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           value: stripUnsentPack(existing, pending.text),
           images: getDraft(pending.targetId)?.images ?? [],
         });
-        const cleared: SessionPair = { ...next, pending: null };
-        writePair(storageScope, cleared, window.localStorage);
+        const cleared: SessionPairGroup = { ...next, pending: null };
+        savePairGroup(storageScope, cleared, window.localStorage);
         notifyPairChange();
         setSessionPair(cleared);
       }
@@ -1380,6 +1395,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       planSlots={planSlots}
       onPlanToggle={(on) => { void togglePlan(on); }}
       onPlanAdd={addPlan}
+      onPlanUpdate={updatePlan}
       onPlanRemove={(id) => { void removePlan(id); }}
       ultraOn={ultraOn}
       ultraAvailable={ultraAvailable}

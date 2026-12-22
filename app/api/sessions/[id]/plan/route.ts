@@ -10,6 +10,7 @@ function view(file: string, sessionId: string) {
     on: state.on,
     slots: state.slots.map((slot) => ({
       id: slot.id,
+      title: slot.title ?? "",
       text: slot.text,
       at: slot.at,
       status: slot.status,
@@ -47,19 +48,30 @@ async function writeView(
   if (!file) return NextResponse.json({ error: "Session not found" }, { status: 404 });
   const body = await req.json().catch(() => null) as {
     on?: unknown;
-    add?: { text?: unknown; at?: unknown };
+    add?: { title?: unknown; text?: unknown; at?: unknown };
+    update?: { id?: unknown; title?: unknown; text?: unknown; at?: unknown };
     remove?: unknown;
   } | null;
   const add = body?.add && typeof body.add === "object"
     ? {
       text: typeof body.add.text === "string" ? body.add.text : "",
       at: typeof body.add.at === "string" ? body.add.at : "",
+      ...(typeof body.add.title === "string" ? { title: body.add.title } : {}),
+    }
+    : undefined;
+  const update = body?.update && typeof body.update === "object"
+    ? {
+      id: typeof body.update.id === "string" ? body.update.id : "",
+      ...(typeof body.update.title === "string" ? { title: body.update.title } : {}),
+      ...(typeof body.update.text === "string" ? { text: body.update.text } : {}),
+      ...(typeof body.update.at === "string" ? { at: body.update.at } : {}),
     }
     : undefined;
   try {
     commandPlan(file, id, {
       on: typeof body?.on === "boolean" ? body.on : undefined,
       add,
+      update,
       remove: typeof body?.remove === "string" ? body.remove : undefined,
     });
   } catch (error) {

@@ -2,6 +2,7 @@
 
 export const PLAN_GRACE_MS = 3 * 60 * 1000;
 export const PLAN_TEXT_MAX = 8_000;
+export const PLAN_TITLE_MAX = 120;
 export const PLAN_WAITING_MAX = 8;
 export const PLAN_HISTORY_MAX = 20;
 
@@ -9,6 +10,8 @@ export type PlanStatus = "waiting" | "sent" | "missed" | "busy";
 
 export interface PlanSlot {
   id: string;
+  /** Optional short subject shown as the row title. */
+  title?: string;
   text: string;
   /** UTC instant. The panel edits it as Beijing wall time. */
   at: string;
@@ -92,7 +95,64 @@ export function removeWaiting(state: PlanState, id: string): PlanState {
   };
 }
 
-export function addSlot(state: PlanState, text: string, at: string, now: number, id: string): PlanState {
+export interface PlanSlotPatch {
+  title?: string;
+  text?: string;
+  at?: string;
+}
+
+/**
+ * Edit a saved plan in place. Changing the time of a finished slot reschedules
+ * it as waiting; editing the text of a waiting slot keeps its original time.
+ */
+export function updateSlot(
+  state: PlanState,
+  id: string,
+  patch: PlanSlotPatch,
+  now: number,
+): PlanState {
+  const current = state.slots.find((slot) => slot.id === id);
+  if (!current) throw new Error("missing");
+  const body = patch.text === undefined ? current.text : patch.text.trim();
+  if (!body) throw new Error("empty");
+  if (body.length > PLAN_TEXT_MAX) throw new Error("long");
+  const title = patch.title === undefined
+    ? current.title
+    : patch.title.trim().slice(0, PLAN_TITLE_MAX);
+  let at = current.at;
+  let status = current.status;
+  if (patch.at !== undefined) {
+    const due = Date.parse(patch.at);
+    if (!Number.isFinite(due)) throw new Error("time");
+    const previousDue = Date.parse(current.at);
+    const changed = !Number.isFinite(previousDue) || new Date(due).toISOString() !== new Date(previousDue).toISOString();
+    if (changed) {
+      if (due < now - PLAN_GRACE_MS) throw new Error("past");
+      const waitingOthers = state.slots.filter((slot) => slot.status === "waiting" && slot.id !== id).length;
+      if (current.status !== "waiting" && waitingOthers >= PLAN_WAITING_MAX) throw new Error("full");
+      at = new Date(due).toISOString();
+      status = "waiting";
+    }
+  }
+  return {
+    ...state,
+    on: true,
+    slots: state.slots.map((slot) => (
+      slot.id === id
+        ? { ...slot, ...(title === undefined ? {} : { title }), text: body, at, status }
+        : slot
+    )),
+  };
+}
+
+export function addSlot(
+  state: PlanState,
+  text: string,
+  at: string,
+  now: number,
+  id: string,
+  title = "",
+): PlanState {
   const body = text.trim();
   if (!body) throw new Error("empty");
   if (body.length > PLAN_TEXT_MAX) throw new Error("long");
@@ -101,7 +161,14 @@ export function addSlot(state: PlanState, text: string, at: string, now: number,
   if (due < now - PLAN_GRACE_MS) throw new Error("past");
   const pending = state.slots.filter((slot) => slot.status === "waiting");
   if (pending.length >= PLAN_WAITING_MAX) throw new Error("full");
-  const slot: PlanSlot = { id, text: body, at: new Date(due).toISOString(), status: "waiting" };
+  const cleanTitle = title.trim().slice(0, PLAN_TITLE_MAX);
+  const slot: PlanSlot = {
+    id,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    text: body,
+    at: new Date(due).toISOString(),
+    status: "waiting",
+  };
   const finished = state.slots.filter((item) => item.status !== "waiting").slice(-PLAN_HISTORY_MAX);
   return { on: true, sessionId: state.sessionId, slots: [...finished, ...pending, slot] };
 }

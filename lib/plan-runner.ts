@@ -10,6 +10,8 @@ import {
   removeWaiting,
   settleOnResume,
   slotDueMs,
+  updateSlot,
+  type PlanSlotPatch,
   type PlanState,
 } from "./plan-send";
 import { readPlan, writePlan } from "./plan-store";
@@ -106,15 +108,24 @@ export function savePlan(file: string, state: PlanState): PlanState {
 export function commandPlan(
   file: string,
   sessionId: string,
-  command: { on?: boolean; add?: { text: string; at: string }; remove?: string },
+  command: {
+    on?: boolean;
+    add?: { title?: string; text: string; at: string };
+    update?: { id: string } & PlanSlotPatch;
+    remove?: string;
+  },
   now = Date.now(),
 ): PlanState {
   let state = readPlan(file, sessionId);
   if (command.on === false) state = disablePlan(state);
   if (command.on === true) state = { ...state, on: true, sessionId };
   if (command.remove) state = removeWaiting(state, command.remove);
+  if (command.update) {
+    const { id, ...patch } = command.update;
+    state = updateSlot(state, id, patch, now);
+  }
   if (command.add) {
-    state = addSlot(state, command.add.text, command.add.at, now, randomBytes(4).toString("hex"));
+    state = addSlot(state, command.add.text, command.add.at, now, randomBytes(4).toString("hex"), command.add.title ?? "");
   }
   return savePlan(file, state);
 }

@@ -28,7 +28,7 @@ import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ImagePreview } from "./ImagePreview";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useEnterSendMode } from "@/hooks/useEnterSendMode";
-import { PlanBar, planErrorText, shanghaiInstant, shanghaiNextHour } from "@/components/PlanClock";
+import { PlanBar, planErrorText, shanghaiInstant, shanghaiNextHour, type PlanEditorPatch } from "@/components/PlanClock";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
@@ -106,9 +106,10 @@ interface Props {
   extraRounds?: { taskIds: string[]; sentAt: string; ended: string }[];
   onExtraToggle?: (on: boolean) => void;
   planOn?: boolean;
-  planSlots?: { id: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" }[];
+  planSlots?: { id: string; title?: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" }[];
   onPlanToggle?: (on: boolean) => void;
-  onPlanAdd?: (text: string, at: string) => Promise<string | null>;
+  onPlanAdd?: (text: string, at: string, title?: string) => Promise<string | null>;
+  onPlanUpdate?: (id: string, patch: PlanEditorPatch) => Promise<string | null>;
   onPlanRemove?: (id: string) => void;
   ultraOn?: boolean;
   ultraAvailable?: boolean;
@@ -645,6 +646,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   planSlots = [],
   onPlanToggle,
   onPlanAdd,
+  onPlanUpdate,
   onPlanRemove,
   ultraOn = false,
   ultraAvailable = true,
@@ -653,7 +655,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 }: Props, ref) {
   const { t } = useI18n();
   const [extraLogOpen, setExtraLogOpen] = useState(false);
-  const [planWhen, setPlanWhen] = useState(shanghaiNextHour);
   const [planError, setPlanError] = useState("");
   useEffect(() => {
     if (!extraOn) setExtraLogOpen(false);
@@ -1065,7 +1066,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (planOn && onPlanAdd && !isStreaming) {
       if (!msg) return;
       onAudioUnlock?.();
-      const code = await onPlanAdd(msg, shanghaiInstant(planWhen.date, planWhen.time));
+      const when = shanghaiNextHour();
+      const at = shanghaiInstant(when.date, when.time);
+      const title = (msg.split(/\r?\n/)[0] || "").trim().slice(0, 120);
+      const code = await onPlanAdd(msg, at, title);
       if (code) {
         setPlanError(planErrorText(t, code));
         return;
@@ -1081,7 +1085,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (isStreaming) return;
     clearInput();
     onSend(msg, attachedImages.length ? attachedImages : undefined);
-  }, [value, attachedImages, isStreaming, planOn, onPlanAdd, planWhen, t, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [value, attachedImages, isStreaming, planOn, onPlanAdd, t, runBuiltinCommand, onSend, clearInput, onAudioUnlock, isStreaming]);
   const planReady = planOn && !isStreaming;
   const canSubmit = planReady ? Boolean(value.trim()) : Boolean(value.trim() || attachedImages.length);
   const ultraTitle = !ultraAvailable
@@ -2433,15 +2437,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         </div>
 
-        {planOn && onPlanToggle && onPlanRemove && (
+        {planOn && onPlanToggle && onPlanRemove && onPlanAdd && (
           <PlanBar
-            date={planWhen.date}
-            time={planWhen.time}
-            onDate={(date) => { setPlanWhen((current) => ({ ...current, date })); setPlanError(""); }}
-            onTime={(time) => { setPlanWhen((current) => ({ ...current, time })); setPlanError(""); }}
-            onTurnOff={() => onPlanToggle(false)}
             slots={planSlots}
             onRemove={onPlanRemove}
+            onAdd={onPlanAdd}
+            onUpdate={onPlanUpdate}
             error={planError}
             extraOn={extraOn}
           />
