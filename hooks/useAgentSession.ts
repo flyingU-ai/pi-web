@@ -836,6 +836,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (input) input.rekeyDraft(provisionalDraftKey, sid);
       else rekeyDraft(provisionalDraftKey, sid);
     }
+    window.dispatchEvent(new CustomEvent("pi:session-promoted", {
+      detail: { draftKey: provisionalDraftKey, sessionId: sid },
+    }));
     onSessionCreated?.({
       id: sid,
       path: "",

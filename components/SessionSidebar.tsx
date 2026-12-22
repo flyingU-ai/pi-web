@@ -597,7 +597,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [moveMenu, setMoveMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
-  const pendingFolderAssignRef = useRef<{ folderId: string; cwd: string; knownIds: Set<string>; at: number } | null>(null);
+  const pendingFolders = useRef(new Map<string, string>());
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const pendingMoveSessionRef = useRef<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -1319,23 +1319,25 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     onSelectSession(s, false, entryId, blockIndex);
   }, [onSelectSession, folderAssignments]);
 
-  const handleNewSession = useCallback(() => {
-    if (!selectedCwd) return;
-    if (activeFolderId && folders.some((folder) => folder.id === activeFolderId)) {
-      pendingFolderAssignRef.current = {
-        folderId: activeFolderId,
-        cwd: selectedCwd,
-        knownIds: new Set(allSessions.map((session) => session.id)),
-        at: Date.now(),
-      };
-    }
+  const startDraft = useCallback((cwd: string, folderId?: string | null) => {
+    if (!cwd || !onNewSession) return;
     // Generate a temporary UUID client-side — no backend call needed.
     // Pi will be spawned lazily when the user sends the first message.
     const tempId = typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-    onNewSession?.(tempId, selectedCwd);
-  }, [selectedCwd, onNewSession, activeFolderId, folders, allSessions]);
+    if (folderId) {
+      // Match AppShell's draft key; bound abandoned drafts without timing out long edits.
+      const pending = pendingFolders.current;
+      if (pending.size >= 64) pending.delete(pending.keys().next().value!);
+      pending.set(`new:${tempId}:${cwd}`, folderId);
+    }
+    onNewSession(tempId, cwd);
+  }, [onNewSession]);
+
+  const handleNewSession = useCallback(() => {
+    if (selectedCwd) startDraft(selectedCwd, activeFolderId);
+  }, [selectedCwd, startDraft, activeFolderId]);
 
   const recentProjects = useMemo(() => getRecentProjects(allSessions), [allSessions]);
   const showProjectFilter = recentProjects.length > 8;
@@ -1463,22 +1465,21 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     });
   }, [storageScope, folders, folderAssignments, collapsedProjects, expandedProjects]);
   useEffect(() => {
-    const pending = pendingFolderAssignRef.current;
-    if (!pending) return;
-    if (Date.now() - pending.at > 5 * 60 * 1000) {
-      pendingFolderAssignRef.current = null;
-      return;
-    }
-    const candidate = allSessions.find((session) => (
-      session.relation?.kind !== "subagent"
-      && !pending.knownIds.has(session.id)
-      && session.cwd === pending.cwd
-      && !folderAssignments[session.id]
-    ));
-    if (!candidate) return;
-    pendingFolderAssignRef.current = null;
-    setFolderAssignments((prev) => assignSessionFolder(prev, candidate.id, pending.folderId));
-  }, [allSessions, folderAssignments]);
+    const pending = pendingFolders.current;
+    return () => pending.clear();
+  }, [storageScope]);
+  useEffect(() => {
+    const onPromoted = (event: Event) => {
+      const { draftKey, sessionId } = (event as CustomEvent).detail ?? {};
+      const folderId = pendingFolders.current.get(draftKey);
+      if (!folderId || typeof sessionId !== "string" || !sessionId) return;
+      pendingFolders.current.delete(draftKey);
+      if (!folders.some((folder) => folder.id === folderId)) return;
+      setFolderAssignments((prev) => prev[sessionId] ? prev : assignSessionFolder(prev, sessionId, folderId));
+    };
+    window.addEventListener("pi:session-promoted", onPromoted);
+    return () => window.removeEventListener("pi:session-promoted", onPromoted);
+  }, [folders]);
   useEffect(() => {
     if (!moveMenu && !pairMenu) return;
     const onKey = (event: KeyboardEvent) => {
@@ -1649,20 +1650,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
     setSelectedCwd(cwd);
     setCollapsedProjects((prev) => ({ ...prev, [project.id]: false }));
-    if (project.folderId) {
-      setActiveFolderId(project.folderId);
-      pendingFolderAssignRef.current = {
-        folderId: project.folderId,
-        cwd,
-        knownIds: new Set(allSessions.map((session) => session.id)),
-        at: Date.now(),
-      };
-    }
-    const tempId = typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-    onNewSession(tempId, cwd);
-  }, [onNewSession, selectedCwd, allSessions]);
+    if (project.folderId) setActiveFolderId(project.folderId);
+    startDraft(cwd, project.folderId);
+  }, [onNewSession, selectedCwd, startDraft]);
 
   const startRenameProject = useCallback((project: SidebarProject) => {
     if (project.kind !== "folder") return;
@@ -1780,6 +1770,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         "--sidebar-session-pane-height": `${sessionPaneResizer.width}px`,
       } as CSSProperties}
     >
+      <style>{`
+        @container session-row (max-width: 205px) { .session-msg-unit { display: none; } }
+        @container session-row (max-width: 175px) { .session-row-count { display: none; } }
+      `}</style>
       {customPathOpen && (
         <DirectoryPicker
           initialPath={customPathValue}
@@ -3011,6 +3005,15 @@ function showProjectActivity(
   );
 }
 
+function compactAge(modified: string, fallback: string): string {
+  const seconds = Math.floor((Date.now() - Date.parse(modified)) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 0) return fallback;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
 function SessionItem({
   session,
   isSelected,
@@ -3174,6 +3177,7 @@ function SessionItem({
       draggable={!confirmDelete && !renaming && Boolean(onDragStart)}
       onDragStart={(event) => onDragStart?.(event)}
       style={{
+        container: isTree ? "session-row / inline-size" : undefined,
         height: variant === "tree" ? PROJECT_SESSION_ROW_HEIGHT : SESSION_LIST_ITEM_HEIGHT,
         margin: variant === "tree" ? "0 6px" : undefined,
         borderRadius: variant === "tree" ? 8 : 0,
@@ -3320,13 +3324,15 @@ function SessionItem({
           </div>
 
           {isTree && (
-            <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", color: "var(--text-dim)", fontSize: 10.5 }}>
-              {isRunning ? (
-                <RunningSessionIndicator />
-              ) : isUnread ? (
-                <UnreadSessionIndicator />
-              ) : hovered ? null : (
-                <span title={formatAbsoluteTime(session.modified, locale)}>{formatRelativeTime(session.modified, locale)}</span>
+            <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10.5, fontVariantNumeric: "tabular-nums" }}>
+              {isRunning ? <RunningSessionIndicator /> : isUnread ? <UnreadSessionIndicator /> : null}
+              {(!hovered || session.transient) && (
+                <>
+                  <span className="session-row-count" title={session.detailsPending ? undefined : t("sidebar.messagesCount", { count: session.messageCount })}>
+                    {session.detailsPending ? "…" : <>{session.messageCount >= 1000 ? `${(session.messageCount / 1000).toFixed(1)}k` : session.messageCount}<span className="session-msg-unit"> msg</span></>}
+                  </span>
+                  <span title={formatAbsoluteTime(session.modified, locale)}>{compactAge(session.modified, formatRelativeTime(session.modified, locale))}</span>
+                </>
               )}
             </span>
           )}
