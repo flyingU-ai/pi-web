@@ -1378,6 +1378,7 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
       ultraAvailable={ultraAvailable}
       ultraLimits={ultraLimits}
       swarmControl={swarmControl}
+      swarmSessionId={swarmControl ? session?.id : undefined}
       onUltraToggle={(on) => { void toggleUltra(on); }}
     />
   );
@@ -1457,6 +1458,7 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
       </div>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {swarmControl && <div data-swarm-host={session?.id} style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}}/>}
         {extensionDialog && (
           <ExtensionDialog key={extensionDialog.id} request={extensionDialog} waitingCount={waitingExtensionDialogCount} onRespond={respondToExtensionUi} />
         )}

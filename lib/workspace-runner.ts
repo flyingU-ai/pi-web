@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { claim, deferClaim, heartbeat, leaseMs, recover, report, suffix, transact, type Lease } from './workspace-jobs';
+import { claim, deferClaim, swarmCapacity, startSwarmClaim, heartbeat, leaseMs, recover, report, suffix, transact, type Lease } from './workspace-jobs';
 import { abortSubagent, startWorkspaceWorker } from './rpc-manager';
 import { currentWebAdmin,adminFromSessionFile, runWithWebAdmin, sessionsStoreRoot } from './web-admin-scope';
 
@@ -10,6 +10,13 @@ import {subagentTarget} from './subagent-scheduler';
 import {getRpcSession} from './rpc-manager';
 const globalQueue=globalThis as typeof globalThis & {swarmChats?:SubagentQueue<void>};
 const chats=globalQueue.swarmChats??=new SubagentQueue<void>();
+function swarmTarget(sid:string){
+  const model=getRpcSession(sid)?.inner.model??undefined;
+  // subagentTarget reads only these two fields; keep Ultra's defaults untouched.
+  const limits={maxConcurrent:swarmCapacity(),localMaxConcurrent:1};
+  return subagentTarget(model,limits as import('./ultra-mode').UltraLimits);
+}
+export function swarmMaxConcurrency(sid:string){return swarmTarget(sid).limit??swarmCapacity();}
 interface Pool {
   active: Map<string,{ job:string; stop:AbortController; child?:string }>;
   timers: Map<string,ReturnType<typeof setTimeout>>;
@@ -40,8 +47,9 @@ export function wake(file:string,sid:string){ arm(file,sid,0); }
 function pump(file:string,sid:string){
   if(!existsSync(file)||!existsSync(file+suffix))return;
   initialize(file,sid);
-  for(let n=0;n<3;n++){
-    const lease=claim(file,sid);
+  const max=swarmMaxConcurrency(sid);
+  for(let n=0;n<Math.max(3,max);n++){
+    const lease=claim(file,sid,undefined,max);
     if(!lease) break;
     void execute(file,sid,lease).catch(()=>console.error('[tasks] worker bookkeeping failed',sid));
   }
@@ -85,13 +93,10 @@ async function execute(file:string,sid:string,lease:Lease){
         deferClaim(file,sid,lease,'请打开主会话再继续');return;
       }
       const admin=currentWebAdmin();
-      const target=subagentTarget(parent.inner.model??undefined);
-      const item=chats.enqueue(sid,3,()=>runWithWebAdmin(admin,async()=>{
+      const target=swarmTarget(sid);
+      const item=chats.enqueue(sid,target.limit,()=>runWithWebAdmin(admin,async()=>{
         const {launchChild}=await import('./swarm-child');
-        if(active.stop.signal.aborted||!heartbeat(file,sid,lease))return;
-        if(!transact(file,sid,j=>j.some(x=>x.id===jobId&&x.status==='running'))){
-          deferClaim(file,sid,lease,'已暂停');return;
-        }
+        if(active.stop.signal.aborted||!startSwarmClaim(file,sid,lease))return;
         const prompt=`${lease.shared}\n\n本会话仅处理以下分工，不再派生子会话。范围冲突或涉及未授权写入时停下询问。\n${task.text}`;
         const result=await launchChild(sid,prompt,task.text.slice(0,72),id=>{
           if(!report(file,sid,lease,{status:'running',phase:'running',sessionId:id}))throw Error('租约已失效');

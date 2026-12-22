@@ -27,8 +27,13 @@ function input(tasks:unknown):Task[] {
     return {id:randomUUID(),text:text.trim(),status:'queued',attempt:0};
   });
 }
-function limit(n:unknown) {
-  check(typeof n==='number' && Number.isInteger(n) && n>=1 && n<=3,'Concurrency must be 1–3');
+export function swarmCapacity(){
+  const configured=Number(process.env.PI_WEB_ULTRA_MAX_CONCURRENT);
+  return Number.isInteger(configured)&&configured>0 ? Math.min(8,configured) : 8;
+}
+function limit(n:unknown,swarm?:{maxConcurrency?:number;context:string}) {
+  const max=swarm?Math.min(swarmCapacity(),swarm.maxConcurrency??8):3;
+  check(typeof n==='number' && Number.isInteger(n) && n>=1 && n<=max,`Concurrency must be 1–${max}`);
   return n;
 }
 // Older persisted assignments only carry the warehouse on the source.
@@ -86,7 +91,7 @@ export function toggleSwarm(file:string,sid:string,on:boolean){
     }
   });
 }
-export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{source:Source;assignments:Assignment[]},swarm?:{context:string;trial?:boolean}) {
+export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{source:Source;assignments:Assignment[]},swarm?:{context:string;trial?:boolean;maxConcurrency?:number}) {
   return transact(file,sid,(jobs,db)=>{
     if(swarm)check(swarmEnabled(db),'请先开启 Swarm');
     if(c.action==='create'||c.action==='append'||c.action==='retry') {
@@ -105,7 +110,7 @@ export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{s
     if(c.action==='create') {
       check(typeof c.title==='string' && c.title.trim() && c.title.length<=120,'Invalid title');
       check(!c.at || (typeof c.at==='string' && Date.parse(c.at)>now),'Invalid schedule');
-      const j:Job={id:randomUUID(),created:now,title:c.title.trim(),at:c.at||undefined,concurrency:limit(c.concurrency),status:c.at?'scheduled':'running',tasks:input(c.tasks)};
+      const j:Job={id:randomUUID(),created:now,title:c.title.trim(),at:c.at||undefined,concurrency:limit(c.concurrency,swarm),status:c.at?'scheduled':'running',tasks:input(c.tasks)};
       if(swarm){
         check(!flow&&!c.at&&typeof swarm.context==='string'&&swarm.context.trim()&&swarm.context.length<=16000,'共享上下文应为 1–16000 字符');
         check(j.tasks.length<=100&&new Set(j.tasks.map(t=>t.text)).size===j.tasks.length,'每批 1–100 个不同目标');
@@ -147,7 +152,7 @@ export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{s
           }
           if(j.status==='review') j.status='running';break;
         }
-        case 'limit': j.concurrency=limit(c.concurrency);break;
+        case 'limit': j.concurrency=limit(c.concurrency,swarm);break;
         case 'append': check(!j.source,'请新建飞轮调度'); j.tasks.push(...input(c.tasks)); if(['completed','review'].includes(j.status)) j.status='running';break;
         default: throw new JobError('Unknown action');
       }
@@ -177,13 +182,15 @@ function expire(db:DatabaseSync,j:Job,now:number){
     if(j.trial&&j.status==='running')j.status='paused';
   }
 }
-export function claim(file:string,sid:string,at?:number) {
+export function claim(file:string,sid:string,at?:number,maxConcurrency=swarmCapacity()) {
   return transact(file,sid,(jobs,db)=>{
     const now=at??Date.now();
     for(const j of jobs) expire(db,j,now);
     const live=(j:Job)=>j.tasks.filter(t=>t.status==='running').length;
-    if(jobs.reduce((n,j)=>n+live(j),0)>=3) return;
+    const active=jobs.reduce((n,j)=>n+live(j),0);
+    const swarmMax=Math.min(maxConcurrency,swarmCapacity());
     for(const j of [...jobs].reverse()) {
+      if(active>=(j.shared?swarmMax:3))continue;
       if(j.status==='scheduled' && Date.parse(j.at!)<=now) j.status='running';
       if(j.shared&&!swarmEnabled(db))continue;
       if(j.trial&&j.tasks[0].status!=='queued')continue;
@@ -224,6 +231,21 @@ export function heartbeat(file:string,sid:string,lease:Lease,at?:number){
   return withLease(file,sid,lease,at,(_j,t,_db,now)=>{
     t.lease!.heartbeatAt=now;t.lease!.expiresAt=now+leaseMs;
   });
+}
+// A lease may have waited for another parent's endpoint slot. Reserve launch
+// atomically so a lower limit drains running children without starting extras.
+export function startSwarmClaim(file:string,sid:string,lease:Lease){
+  let start=false;
+  withLease(file,sid,lease,undefined,(j,t,db)=>{
+    if(!j.shared||t.phase!=='starting')return;
+    const running=j.tasks.filter(x=>x.status==='running'&&x.phase==='running').length;
+    if(j.status==='running'&&swarmEnabled(db)&&running<j.concurrency){
+      t.phase='running';start=true;return;
+    }
+    delete t.phase;delete t.lease;delete t.started;
+    t.status='queued';t.attempt--;event(db,j,'requeue',t);
+  });
+  return start;
 }
 export function deferClaim(file:string,sid:string,lease:Lease,reason:string,at?:number){
   return withLease(file,sid,lease,at,(j,t,db)=>{
