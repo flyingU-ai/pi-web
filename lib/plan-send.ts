@@ -7,11 +7,17 @@ export const PLAN_WAITING_MAX = 8;
 export const PLAN_HISTORY_MAX = 20;
 
 export type PlanStatus = "waiting" | "sent" | "missed" | "busy";
+export type PlanTitleSource = "manual" | "fallback" | "auto";
+
+export function isPlanTitleSource(value: unknown): value is PlanTitleSource {
+  return value === "manual" || value === "fallback" || value === "auto";
+}
 
 export interface PlanSlot {
   id: string;
   /** Optional short subject shown as the row title. */
   title?: string;
+  titleSource?: PlanTitleSource;
   text: string;
   /** UTC instant. The panel edits it as Beijing wall time. */
   at: string;
@@ -79,11 +85,24 @@ export function markSlot(state: PlanState, id: string, status: PlanStatus): Plan
   };
 }
 
-/** Turning Plan off drops slots that have not fired. Sent, missed, and busy rows stay. */
 export function disablePlan(state: PlanState): PlanState {
+  return { ...state, on: false };
+}
+
+/** Explicit resume skips even deadlines within the restart grace window. */
+export function enablePlan(state: PlanState, now: number): PlanState {
+  if (state.on) return state;
   return {
     ...state,
-    on: false,
+    on: true,
+    slots: state.slots.map((slot) => slot.status === "waiting" && slotDueMs(slot) <= now
+      ? { ...slot, status: "missed" } : slot),
+  };
+}
+
+export function clearWaiting(state: PlanState): PlanState {
+  return {
+    ...state,
     slots: state.slots.filter((slot) => slot.status !== "waiting"),
   };
 }
@@ -97,6 +116,8 @@ export function removeWaiting(state: PlanState, id: string): PlanState {
 
 export interface PlanSlotPatch {
   title?: string;
+  titleSource?: PlanTitleSource;
+  expectedText?: string;
   text?: string;
   at?: string;
 }
@@ -113,6 +134,19 @@ export function updateSlot(
 ): PlanState {
   const current = state.slots.find((slot) => slot.id === id);
   if (!current) throw new Error("missing");
+  if (patch.titleSource === "auto") {
+    if (typeof patch.expectedText !== "string" || !patch.title?.trim() ||
+        patch.text !== undefined || patch.at !== undefined) throw new Error("auto_patch");
+    if (current.status !== "waiting") throw new Error("not_waiting");
+    if (current.text !== patch.expectedText) throw new Error("stale");
+    if (current.titleSource === "manual" || (!current.titleSource && current.title)) throw new Error("manual");
+    const title = patch.title.trim().slice(0, PLAN_TITLE_MAX);
+    return {
+      ...state,
+      slots: state.slots.map((slot) => slot === current ? { ...slot, title, titleSource: "auto" } : slot),
+    };
+  }
+  if (patch.expectedText !== undefined) throw new Error("auto_patch");
   const body = patch.text === undefined ? current.text : patch.text.trim();
   if (!body) throw new Error("empty");
   if (body.length > PLAN_TEXT_MAX) throw new Error("long");
@@ -136,10 +170,9 @@ export function updateSlot(
   }
   return {
     ...state,
-    on: true,
     slots: state.slots.map((slot) => (
       slot.id === id
-        ? { ...slot, ...(title === undefined ? {} : { title }), text: body, at, status }
+        ? { ...slot, ...(patch.title === undefined ? {} : { title, titleSource: patch.titleSource ?? "manual" }), text: body, at, status }
         : slot
     )),
   };
@@ -152,6 +185,7 @@ export function addSlot(
   now: number,
   id: string,
   title = "",
+  titleSource?: PlanTitleSource,
 ): PlanState {
   const body = text.trim();
   if (!body) throw new Error("empty");
@@ -165,12 +199,13 @@ export function addSlot(
   const slot: PlanSlot = {
     id,
     ...(cleanTitle ? { title: cleanTitle } : {}),
+    titleSource: titleSource ?? (cleanTitle ? "manual" : "fallback"),
     text: body,
     at: new Date(due).toISOString(),
     status: "waiting",
   };
   const finished = state.slots.filter((item) => item.status !== "waiting").slice(-PLAN_HISTORY_MAX);
-  return { on: true, sessionId: state.sessionId, slots: [...finished, ...pending, slot] };
+  return { ...state, on: state.on || pending.length === 0, slots: [...finished, ...pending, slot] };
 }
 
 /**

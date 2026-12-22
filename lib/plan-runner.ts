@@ -4,7 +4,9 @@ import { randomBytes } from "node:crypto";
 import {
   addSlot,
   applyDue,
+  clearWaiting,
   disablePlan,
+  enablePlan,
   markSlot,
   nextWaiting,
   removeWaiting,
@@ -13,6 +15,7 @@ import {
   updateSlot,
   type PlanSlotPatch,
   type PlanState,
+  type PlanTitleSource,
 } from "./plan-send";
 import { readPlan, writePlan } from "./plan-store";
 import { getRpcSession, startRpcSession } from "./rpc-manager";
@@ -70,17 +73,26 @@ async function fire(sessionId: string, file: string): Promise<void> {
     schedule(sessionId, file, readPlan(file, sessionId));
     return;
   }
+  // Persist other misses now; delivery can yield to edits or a pause.
+  if (state.slots.some((slot, i) => slot.id !== send.id && slot.status !== current.slots[i].status)) {
+    writePlan(file, markSlot(state, send.id, "waiting"));
+  }
   sending.add(sessionId);
   let retryLater = false;
+  let result: "sent" | "busy" | "waiting" = "sent";
   try {
     await deliver(sessionId, file, send.text);
-    writePlan(file, state);
   } catch (error) {
     const busy = error instanceof Error && error.message === "busy";
-    writePlan(file, markSlot(current, send.id, busy ? "busy" : "waiting"));
-    retryLater = !busy;
+    result = busy ? "busy" : "waiting";
   } finally {
     sending.delete(sessionId);
+  }
+  const latest = readPlan(file, sessionId);
+  const slot = latest.slots.find((item) => item.id === send.id);
+  if (slot?.status === "waiting" && slot.at === send.at && slot.text === send.text) {
+    if (result !== "waiting") writePlan(file, markSlot(latest, send.id, result));
+    else retryLater = latest.on;
   }
   if (retryLater) {
     clearTimer(sessionId);
@@ -110,23 +122,33 @@ export function commandPlan(
   sessionId: string,
   command: {
     on?: boolean;
-    add?: { title?: string; text: string; at: string };
+    clear?: boolean;
+    add?: { title?: string; titleSource?: PlanTitleSource; text: string; at: string };
     update?: { id: string } & PlanSlotPatch;
     remove?: string;
   },
   now = Date.now(),
 ): PlanState {
   let state = readPlan(file, sessionId);
-  if (command.on === false) state = disablePlan(state);
-  if (command.on === true) state = { ...state, on: true, sessionId };
+  if (command.update?.titleSource === "auto") {
+    if (command.on !== undefined || command.clear || command.remove || command.add) throw new Error("auto_patch");
+    // Synchronous compare-and-write; leave existing timers (including retries) alone.
+    state = updateSlot(state, command.update.id, command.update, now);
+    writePlan(file, state);
+    return state;
+  }
+  if (command.clear) state = clearWaiting(state);
+  if (command.on === true) state = enablePlan({ ...state, sessionId }, now);
   if (command.remove) state = removeWaiting(state, command.remove);
   if (command.update) {
     const { id, ...patch } = command.update;
     state = updateSlot(state, id, patch, now);
   }
   if (command.add) {
-    state = addSlot(state, command.add.text, command.add.at, now, randomBytes(4).toString("hex"), command.add.title ?? "");
+    const { text, at, title, titleSource } = command.add;
+    state = addSlot(state, text, at, now, randomBytes(4).toString("hex"), title, titleSource);
   }
+  if (command.on === false) state = disablePlan(state);
   return savePlan(file, state);
 }
 

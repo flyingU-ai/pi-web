@@ -30,7 +30,7 @@ import type { ToolEntry } from "@/lib/tool-presets";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { commitPairDelivery, listUserTurns, mergePairDraft, nextPairSelection, notifyPairChange, otherSeat, PAIR_CHANGE_EVENT, readPairForSession, readPairGroupById, savePairGroup, seatOf, stripUnsentPack, type SessionPair, type SessionPairGroup, type UserTurn } from "@/lib/session-pair";
-import type { PlanEditorPatch } from "@/components/PlanClock";
+import type { PlanEditorPatch, PlanSlotView } from "@/components/PlanClock";
 import { buildPairDraft, PAIR_RANGE_SHORT } from "@/lib/pair-context";
 import { getDraft, setDraft } from "@/lib/draft-store";
 import { latestAssistantUsage } from "@/lib/session-stats";
@@ -242,7 +242,6 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 }
 
 type ExtraRoundView = { taskIds: string[]; sentAt: string; ended: string };
-type PlanSlotView = { id: string; title?: string; text: string; at: string; status: "waiting" | "sent" | "missed" | "busy" };
 type UltraLimitsView = {
   maxConcurrent: number;
   localMaxConcurrent: number;
@@ -440,94 +439,56 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     }
   }, [applyExtraView, session?.id]);
 
-  const [planOn, setPlanOn] = useState(false);
-  const [planSlots, setPlanSlots] = useState<PlanSlotView[]>([]);
-  const applyPlanView = useCallback((data: { on?: boolean; slots?: PlanSlotView[] }) => {
-    setPlanOn(Boolean(data.on));
-    setPlanSlots(Array.isArray(data.slots) ? data.slots : []);
-  }, []);
-  const refreshPlan = useCallback(async (sessionId: string) => {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit());
-    if (!response.ok) return;
-    applyPlanView(await response.json());
-  }, [applyPlanView]);
-  useEffect(() => {
-    const sessionId = session?.id;
-    if (!sessionId) return;
-    let cancel = false;
-    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit())
-      .then(async (response) => (response.ok && !cancel ? response.json() : null))
-      .then((data) => {
-        if (!data || cancel) return;
-        applyPlanView(data);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancel = true;
-    };
-  }, [applyPlanView, session?.id]);
-  const planWasBusyRef = useRef(false);
-  useEffect(() => {
-    const sessionId = session?.id;
-    if (planWasBusyRef.current && !sessionBusy && sessionId && planOn) void refreshPlan(sessionId);
-    planWasBusyRef.current = sessionBusy;
-  }, [planOn, refreshPlan, session?.id, sessionBusy]);
-  const planSessionId = useCallback(async () => {
-    if (session?.id) return session.id;
-    return (await ensureNewSession()) ?? null;
-  }, [ensureNewSession, session?.id]);
-  const togglePlan = useCallback(async (on: boolean) => {
-    setPlanOn(on);
-    const sessionId = await planSessionId();
-    if (!sessionId) return;
+  type PlanView = { on: boolean; slots: PlanSlotView[] };
+  const [planView, setPlanView] = useState<(PlanView & { sid: string }) | null>(null);
+  const currentPlan = planView?.sid === session?.id ? planView : null;
+  const planOn = !!currentPlan?.on;
+  const planSlots = currentPlan?.slots ?? [];
+  const planRevision = useRef(0);
+  const activePlanId = useRef(session?.id);
+  const refreshPlan = useCallback(async (sid: string) => {
+    const revision = ++planRevision.current;
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ on }),
-      }));
-      if (!response.ok) throw new Error(String(response.status));
-      applyPlanView(await response.json());
-    } catch {
-      setPlanOn(!on);
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/plan`, adminFetchInit());
+      if (!response.ok) return;
+      const data: PlanView = await response.json();
+      if (revision === planRevision.current && activePlanId.current === sid) setPlanView({ ...data, sid });
+    } catch { /* A later refresh retries without discarding the current view. */ }
+  }, []);
+  useEffect(() => {
+    activePlanId.current = session?.id;
+    if (session?.id) void refreshPlan(session.id);
+    return () => { activePlanId.current = undefined; };
+  }, [refreshPlan, session?.id]);
+  const nextPlanAt = planOn ? Math.min(...planSlots.filter(s => s.status === "waiting").map(s => Date.parse(s.at))) : Infinity;
+  useEffect(() => {
+    if (!session?.id || !Number.isFinite(nextPlanAt)) return;
+    const sid = session.id;
+    const timer = setTimeout(() => void refreshPlan(sid), Math.max(5000, Math.min(2147483647, nextPlanAt - Date.now() + 1200)));
+    return () => clearTimeout(timer);
+  }, [nextPlanAt, refreshPlan, session?.id, sessionBusy, currentPlan]);
+
+  async function postPlan(command: object, patch?: PlanEditorPatch, id?: string) {
+    const sid = session?.id ?? await ensureNewSession();
+    if (!sid) return "network";
+    const url = `/api/sessions/${encodeURIComponent(sid)}/plan`;
+    const post = (path: string, payload: object) => fetch(path, adminFetchInit({
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+    }));
+    const response = await post(url, command);
+    const view: PlanView & {error?: string} = await response.json();
+    if (!response.ok) return view.error || "network";
+    if (activePlanId.current === sid || !activePlanId.current) {
+      planRevision.current++;
+      setPlanView({ ...view, sid });
     }
-  }, [applyPlanView, planSessionId]);
-  const addPlan = useCallback(async (text: string, at: string, title?: string) => {
-    const sessionId = await planSessionId();
-    if (!sessionId || !at) return "time";
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ on: true, add: { text, at, ...(title ? { title } : {}) } }),
-    }));
-    const data = await response.json().catch(() => null) as { error?: string; on?: boolean; slots?: PlanSlotView[] } | null;
-    if (!response.ok) return data?.error || "time";
-    if (data) applyPlanView(data);
     return null;
-  }, [applyPlanView, planSessionId]);
-  const updatePlan = useCallback(async (id: string, patch: PlanEditorPatch) => {
-    const sessionId = await planSessionId();
-    if (!sessionId || !patch.at) return "time";
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ on: true, update: { id, ...patch } }),
-    }));
-    const data = await response.json().catch(() => null) as { error?: string; on?: boolean; slots?: PlanSlotView[] } | null;
-    if (!response.ok) return data?.error || "time";
-    if (data) applyPlanView(data);
-    return null;
-  }, [applyPlanView, planSessionId]);
-  const removePlan = useCallback(async (id: string) => {
-    const sessionId = session?.id;
-    if (!sessionId) return;
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plan`, adminFetchInit({
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ remove: id }),
-    }));
-    if (response.ok) applyPlanView(await response.json());
-  }, [applyPlanView, session?.id]);
+  }
+  const addPlan = (patch: PlanEditorPatch) => postPlan({ add: patch }, patch);
+  const updatePlan = (id: string, patch: PlanEditorPatch) => {
+    const update = patch.titleSource === "auto" ? {id, at: patch.at} : {id, ...patch};
+    return postPlan({ update }, patch, id);
+  };
 
   useEffect(() => {
     const sessionId = session?.id;
@@ -1393,10 +1354,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       onExtraToggle={(on) => { void toggleExtra(on); }}
       planOn={planOn}
       planSlots={planSlots}
-      onPlanToggle={(on) => { void togglePlan(on); }}
+      onPlanToggle={on => postPlan({ on })}
+      onPlanClear={() => postPlan({ clear: true })}
       onPlanAdd={addPlan}
       onPlanUpdate={updatePlan}
-      onPlanRemove={(id) => { void removePlan(id); }}
+      onPlanRemove={id => postPlan({ remove: id })}
       ultraOn={ultraOn}
       ultraAvailable={ultraAvailable}
       ultraLimits={ultraLimits}

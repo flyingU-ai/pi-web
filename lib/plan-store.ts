@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { emptyPlan, type PlanSlot, type PlanState, type PlanStatus } from "./plan-send";
+import { emptyPlan, isPlanTitleSource, PLAN_TITLE_MAX, type PlanSlot, type PlanState, type PlanStatus } from "./plan-send";
 
 const STATUSES = new Set<PlanStatus>(["waiting", "sent", "missed", "busy"]);
 
@@ -15,10 +15,11 @@ function asSlot(value: unknown): PlanSlot | null {
   if (typeof row.text !== "string") return null;
   if (typeof row.at !== "string" || !Number.isFinite(Date.parse(row.at))) return null;
   if (typeof row.status !== "string" || !STATUSES.has(row.status as PlanStatus)) return null;
-  const title = typeof row.title === "string" ? row.title.trim().slice(0, 120) : "";
+  const title = typeof row.title === "string" ? row.title.trim().slice(0, PLAN_TITLE_MAX) : "";
   return {
     id: row.id,
     ...(title ? { title } : {}),
+    titleSource: isPlanTitleSource(row.titleSource) ? row.titleSource : title ? "manual" : "fallback",
     text: row.text,
     at: new Date(row.at).toISOString(),
     status: row.status as PlanStatus,
