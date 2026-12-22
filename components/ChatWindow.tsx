@@ -60,6 +60,7 @@ interface Props {
   onSessionForked?: (newSessionId: string) => void;
   onStartFreshSession?: (prompt: string, cwd: string) => boolean;
   modelsRefreshKey?: number;
+  swarmControl?: ReactNode;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
@@ -268,7 +269,7 @@ function extraRoundsOf(value: unknown): ExtraRoundView[] {
   });
 }
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, swarmControl, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const [sessionPair, setSessionPair] = useState<SessionPairGroup | null>(null);
   const [pairHint, setPairHint] = useState<string | null>(null);
@@ -1376,6 +1377,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       ultraOn={ultraOn}
       ultraAvailable={ultraAvailable}
       ultraLimits={ultraLimits}
+      swarmControl={swarmControl}
       onUltraToggle={(on) => { void toggleUltra(on); }}
     />
   );

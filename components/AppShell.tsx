@@ -1504,14 +1504,6 @@ export function AppShell() {
           </svg>
           {!mobile && <span>{translate("history.label")}</span>}
         </button>
-        {swarmSession && (
-          <SwarmControl
-            key={swarmSession.id}
-            sessionId={swarmSession.id}
-            onOpen={handleOpenSession}
-            onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
-          />
-        )}
         {(() => {
           // 上下文压缩后仍参考会话文件的消息总数。
           const hasMessages = Boolean(
@@ -2500,6 +2492,14 @@ export function AppShell() {
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
+              swarmControl={swarmSession && (
+                <SwarmControl
+                  key={swarmSession.id}
+                  sessionId={swarmSession.id}
+                  onOpen={handleOpenSession}
+                  onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
+                />
+              )}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}

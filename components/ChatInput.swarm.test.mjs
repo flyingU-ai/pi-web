@@ -13,13 +13,14 @@ test('only persistent main sessions mount one toolbar SwarmControl', async () =>
   assert.doesNotMatch(shell, /SessionTasks|swarmDraft|swarmNonce|onSwarm/);
 });
 
-test('Swarm inserts verbatim without sending and has no composer entry', async () => {
+test('Swarm inserts verbatim and sits between Ultra and the model picker', async () => {
   const shell = await source('AppShell');
   assert.match(shell, /onInsert=\{\(text: string\) => chatInputRef.current\?\.insertText\(text, \{ verbatim: true \}\)\}/);
   const input = await source('ChatInput');
   assert.match(input, /const sep = !verbatim &&/);
-  assert.doesNotMatch(input, /onSwarm|title="Swarm"/);
-  assert.doesNotMatch(await source('ChatWindow'), /onSwarm/);
+  assert.match(input, /t\("chat.ultra"\)\}\s*<\/button>\s*\)\}\s*\{swarmControl\}\s*\{\/\* Model selector/);
+  assert.match(await source('ChatWindow'), /swarmControl=\{swarmControl\}/);
+  assert.match(shell, /<ChatWindow\s[^]*?swarmControl=\{swarmSession/);
 });
 
 test('session mentions use row metadata without opening history and preserve image mentions', async () => {

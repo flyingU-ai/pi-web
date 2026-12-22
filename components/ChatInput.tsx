@@ -123,6 +123,7 @@ interface Props {
     tokenBudget: number;
     subagentMaxTurns: number;
   } | null;
+  swarmControl?: React.ReactNode;
   onUltraToggle?: (on: boolean) => void;
 }
 
@@ -655,6 +656,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   ultraOn = false,
   ultraAvailable = true,
   ultraLimits = null,
+  swarmControl,
   onUltraToggle,
 }: Props, ref) {
   const { t } = useI18n();
@@ -2635,6 +2637,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 {t("chat.ultra")}
               </button>
             )}
+            {swarmControl}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector
