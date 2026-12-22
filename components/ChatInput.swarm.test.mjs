@@ -25,6 +25,7 @@ test('Swarm inserts verbatim and sits between Ultra and the model picker', async
 
 test('session mentions use row metadata without opening history and preserve image mentions', async () => {
   const sidebar = await source('SessionSidebar');
+  assert.match(sidebar, /\{pairLabel \?\? "MS"\}\s*<\/button>\s*\) : null\}\s*\{onSessionMention && !session.transient/);
   assert.match(sidebar, /onSessionMention && !session.transient/);
   assert.match(sidebar, /event.stopPropagation\(\);\s*onSessionMention\(session.id, title\);\s*\}\}/);
   const shell = await source('AppShell');

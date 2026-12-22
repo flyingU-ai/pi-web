@@ -3342,26 +3342,6 @@ function SessionItem({
             </span>
           )}
 
-          {onSessionMention && !session.transient && (
-            <button
-              type="button"
-              title={locale.startsWith("zh") ? "引用会话到聊天框" : "Mention session in chat"}
-              aria-label={`@ ${title}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onSessionMention(session.id, title);
-              }}
-              style={{
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                width: 22, height: 22, padding: 0, flexShrink: 0,
-                background: "none", border: "none", cursor: "pointer",
-                color: hovered ? "var(--accent)" : "var(--text-dim)",
-              }}
-            >
-              <AtSign size={14} aria-hidden="true" />
-            </button>
-          )}
-
           {/* Collapse toggle — always visible when has children */}
           {hasChildren && (
             <button
@@ -3413,6 +3393,26 @@ function SessionItem({
               {pairLabel ?? "MS"}
             </button>
           ) : null}
+
+          {onSessionMention && !session.transient && (
+            <button
+              type="button"
+              title={locale.startsWith("zh") ? "引用会话到聊天框" : "Mention session in chat"}
+              aria-label={`@ ${title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSessionMention(session.id, title);
+              }}
+              style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 22, height: 22, padding: 0, flexShrink: 0,
+                background: "none", border: "none", cursor: "pointer",
+                color: hovered ? "var(--accent)" : "var(--text-dim)",
+              }}
+            >
+              <AtSign size={14} aria-hidden="true" />
+            </button>
+          )}
 
           {/* Action buttons — shown on hover */}
           {hovered && !session.transient && (
