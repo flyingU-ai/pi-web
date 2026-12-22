@@ -15,11 +15,17 @@ import {
   loadAdminExtraMounts,
   mapExposedCodePath,
 } from "./admin-workspaces";
+import { isSuperadmin } from "./admin-usage";
 import { extraDataPoolRoots, isReadonlyDataPoolPath, READONLY_DATA_POOL_REASON } from "./data-pools";
 import { isForeignTermWorkspace, rewriteVirtualCodeText, termWorkspacesRoot } from "./dual-roots";
 import { sanitizeWebAdmin, warehouseRoot } from "./web-admin-scope";
 
 const HYF_ROOT = "/home/aoi/hyf";
+/** Production pi-web tree, plus the lab symlink that serves it. Superadmin only. */
+const SUPERADMIN_PI_WEB_ROOTS = [
+  "/home/aoi/hyf/prod/pi-web",
+  "/home/aoi/hyf/prod/agentSMark-web/vendor/pi-web",
+] as const;
 const FOREIGN = "路径属于其他登录名的代码区，这次不能读也不能写。";
 const HYF_WRITE = "这个 /home/aoi/hyf 目录没有登记给当前登录名，不能写入。私有文件放 code/home。";
 const PRIVATE = "这个路径属于会话或密钥目录，只能访问当前登录名自己的那一份。";
@@ -78,10 +84,16 @@ function underTree(target: string, root: string): boolean {
   return abs === base || abs.startsWith(base + sep);
 }
 
+function superadminPiWebWrite(target: string, admin: string): boolean {
+  if (!isSuperadmin(admin)) return false;
+  return SUPERADMIN_PI_WEB_ROOTS.some((root) => underTree(target, root));
+}
+
 function unregisteredHyfWrite(target: string, admin: string, env: NodeJS.ProcessEnv): boolean {
   if (!underTree(target, HYF_ROOT)) return false;
   const name = sanitizeWebAdmin(admin);
   if (!name) return true;
+  if (superadminPiWebWrite(target, name)) return false;
   return !extraMountsFor(name, env).some((mount) => underTree(target, mount.path));
 }
 
