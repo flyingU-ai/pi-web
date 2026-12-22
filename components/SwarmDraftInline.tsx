@@ -17,7 +17,7 @@ async function post(url: string, body: object) {
   return data;
 }
 
-export function useSwarmDraft(sessionId: string | undefined, clearInput: () => void) {
+export function useSwarmDraft(sessionId: string | undefined, clearInput: () => void, selection?: string) {
   const [max, setMax] = useState(0);
   const [draft, setDraft] = useState<Draft>();
   const [error, setError] = useState("");
@@ -47,26 +47,30 @@ export function useSwarmDraft(sessionId: string | undefined, clearInput: () => v
     };
   }, [sessionId, reset]);
 
+  useLayoutEffect(() => { reset(); }, [selection, reset]);
   const url = `/api/sessions/${encodeURIComponent(sessionId ?? "")}/swarm`;
   const generate = useCallback(async (text: string) => {
     const id = ++generation.current;
     setPending(text);
     setError("");
     try {
-      const data = await post(`${url}/draft`, { text });
+      const data = await post(`${url}/draft`, { text, selection });
       if (generation.current !== id) return;
       setDraft({ id, text, context: data.context, targets: data.targets.join("\n") });
       setPending("");
     } catch (e) {
       if (generation.current === id) setError((e as Error).message);
     }
-  }, [url]);
-
+  }, [url, selection]);
   const interceptSwarm = useCallback((msg: string, images: number) => {
     if (!max || !/^\/swarm(?:\s|$)/.test(msg)) return false;
     if (pending && !error) return true;
     if (draft || pending) {
       setError("请先处理或关闭当前分工单，新要求已保留在输入框。");
+      return true;
+    }
+    if (selection !== undefined && (!selection.trim() || selection.length > 12000)) {
+      setError('选区为空或超过 12000 字，请重新选择。');
       return true;
     }
     const text = msg.slice(6).trim();
@@ -78,8 +82,7 @@ export function useSwarmDraft(sessionId: string | undefined, clearInput: () => v
     clearInput();
     void generate(text);
     return true;
-  }, [max, draft, pending, error, clearInput, generate]);
-
+  }, [max, draft, pending, error, clearInput, generate, selection]);
   const swarmInline = sessionId && max > 0 && (draft || pending || error) ? (
     <section className={s.inline} aria-label="Swarm 分工单" onKeyDown={e => e.stopPropagation()}>
       {draft ? <SwarmDraftInline key={draft.id} draft={draft} max={max} sessionId={sessionId} url={url}
@@ -138,7 +141,7 @@ function SwarmDraftInline({ draft, max, sessionId, url, close }: Props) {
       <label>共享上下文<textarea rows={2} disabled={busy} maxLength={16000} value={context} onChange={e => setContext(e.target.value)} /></label>
     <label>目标 · 每行一个会话（{tasks.length}/100）<textarea rows={3} disabled={busy} value={targets} onChange={e => setTargets(e.target.value)} /></label>
     </details>
-    <small>{valid ? "普通会话权限，可能修改文件。试跑仅启动首项。" : "请填写共享上下文和 1–100 个不同目标，每项不超过 4000 字。"}</small>
+    <small>{context.length > 16000 ? '共享上下文超过 16000 字，请缩短后再分派。' : valid ? "普通会话权限，可能修改文件。试跑仅启动首项。" : "请填写共享上下文和 1–100 个不同目标，每项不超过 4000 字。"}</small>
     {error && <div role="alert">{error}</div>}
     <footer>
       <label>并发 <select disabled={busy} value={concurrency} onChange={e => setLimit(Number(e.target.value))}>

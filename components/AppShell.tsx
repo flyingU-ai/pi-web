@@ -314,8 +314,7 @@ export function AppShell() {
     reclampSidebarWidth();
     reclampRightPanelWidth();
   }, [reclampRightPanelWidth, reclampSidebarWidth, rightPanelOpen]);
-  const swarmSession = selectedSession && !selectedSession.transient && selectedSession.relation?.kind !== "subagent"
-    ? selectedSession : null;
+  const [swarmDraftSession, setSwarmDraftSession] = useState<{ key: string; id: string; admin: string }>();
   const chatInputRef = useRef<ChatInputHandle | null>(null);
   const [pendingQuotePrompt, setPendingQuotePrompt] = useState<{ sessionId: string; text: string } | null>(null);
   const [pendingFreshPrompt, setPendingFreshPrompt] = useState<string | null>(null);
@@ -1229,6 +1228,27 @@ export function AppShell() {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  const swarmAllowed = selectedSession?.relation?.kind !== "subagent";
+  const swarmSessionId = selectedSession?.id ?? (swarmDraftSession && swarmDraftSession.key === newSessionDraftKey && swarmDraftSession.admin === adminName ? swarmDraftSession.id : undefined);
+  const handleSwarmReady = useCallback((id: string) => {
+    if (newSessionDraftKey && activeNewSessionDraftKeyRef.current === newSessionDraftKey)
+      setSwarmDraftSession({ key: newSessionDraftKey, id, admin: adminName });
+  }, [newSessionDraftKey, adminName]);
+  const handleSwarmDispatch = useCallback((id: string) => {
+    if (selectedSession?.id === id && selectedSession.transient) {
+      setRefreshKey(k => k + 1);
+      hydrateSelectedSession(id);
+      return;
+    }
+    if (!newSessionDraftKey || !effectiveNewSessionCwd || activeNewSessionDraftKeyRef.current !== newSessionDraftKey) return;
+    const input = chatInputRef.current;
+    if (input) input.rekeyDraft(newSessionDraftKey, id);
+    else rekeyDraft(newSessionDraftKey, id);
+    window.dispatchEvent(new CustomEvent("pi:session-promoted", { detail: { draftKey: newSessionDraftKey, sessionId: id } }));
+    const now = new Date().toISOString();
+    handleSessionCreated({ id, path: "", cwd: effectiveNewSessionCwd, created: now, modified: now,
+      messageCount: 0, firstMessage: "(no messages)", transient: false }, newSessionDraftKey);
+  }, [selectedSession, newSessionDraftKey, effectiveNewSessionCwd, handleSessionCreated, hydrateSelectedSession]);
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
@@ -2492,14 +2512,18 @@ export function AppShell() {
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
-              swarmControl={swarmSession && (
+              swarmSessionId={swarmAllowed ? swarmSessionId : undefined}
+              swarmControl={swarmAllowed ? (ensureNewSession) => (
                 <SwarmControl
-                  key={swarmSession.id}
-                  sessionId={swarmSession.id}
+                  key={`${adminName}:${selectedSession?.id ?? newSessionDraftKey}`}
+                  sessionId={swarmSessionId}
+                  ensureNewSession={ensureNewSession}
+                  onReady={handleSwarmReady}
+                  onDispatch={handleSwarmDispatch}
                   onOpen={handleOpenSession}
                   onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
                 />
-              )}
+              ) : undefined}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}

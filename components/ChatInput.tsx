@@ -33,6 +33,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { SelectorRow } from "./SelectorRow";
+import { Ellipsis } from 'lucide-react';
 import { useSwarmDraft } from "./SwarmDraftInline";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
@@ -45,6 +46,7 @@ export interface AttachedImage {
 }
 
 interface Props {
+  selectedContext?: string;
   swarmSessionId?: string;
   onSend: (message: string, images?: AttachedImage[]) => void;
   onAbort: () => void;
@@ -626,6 +628,7 @@ export function sessionModelUnavailable(
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
+  selectedContext,
   swarmSessionId,
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings: _modelScopeWarnings, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
@@ -1069,7 +1072,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }, [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  const { interceptSwarm, swarmInline, swarmEnabled } = useSwarmDraft(swarmSessionId, clearInput);
+  const { interceptSwarm, swarmInline, swarmEnabled } = useSwarmDraft(swarmSessionId, clearInput, selectedContext);
   const handleSend = useCallback(async () => {
     const msg = value.trim();
     if (planOpen || interceptSwarm(msg, attachedImages.length)) return;
@@ -2459,7 +2462,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }}>
 
           {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
-          <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
+          <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2, flexWrap: isMobile ? "wrap" : "nowrap" }}>
             <button
               disabled={planOpen}
               onClick={() => fileInputRef.current?.click()}
@@ -2499,7 +2502,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   display: "flex",
                   alignItems: "center",
                   height: 28,
-                  padding: "0 8px",
+                  padding: isMobile ? "0 4px" : "0 8px",
                   borderRadius: 8,
                   border: planOpen ? "1px solid var(--accent)" : "1px solid transparent",
                   background: planOpen ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "none",
@@ -2530,7 +2533,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   }}
                   style={{
                     height: 32,
-                    padding: "0 8px",
+                    padding: isMobile ? "0 4px" : "0 8px",
                     background: extraOn ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "none",
                     border: "none",
                     borderRadius: 9,
@@ -2619,7 +2622,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   alignItems: "center",
                   justifyContent: "center",
                   height: 32,
-                  padding: "0 8px",
+                  padding: isMobile ? "0 4px" : "0 8px",
                   borderRadius: 9,
                   border: ultraOn
                     ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)"
@@ -2712,7 +2715,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   e.currentTarget.style.color = "var(--text-muted)";
                 }}
               >
-                {t("chat.moreControls")}
+                <Ellipsis size={16} aria-hidden="true" />
               </button>
             )}
             <div style={{

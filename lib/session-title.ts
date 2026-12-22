@@ -357,9 +357,11 @@ function redactDraftSecrets(text: string): string {
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[\w-]+/g, "[redacted]");
 }
 
-export async function draftSwarm(source: AgentSession, text: string) {
+export async function draftSwarm(source: AgentSession, text: string, selection?: string) {
   const lines: string[] = [];
-  for (const entry of source.sessionManager.getBranch()) {
+  if (selection !== undefined && (!selection.trim() || selection.length > 12000)) throw new Error('Invalid selected context');
+  const selected = selection === undefined ? undefined : redactDraftSecrets(selection);
+  for (const entry of selected === undefined ? source.sessionManager.getBranch() : []) {
     if (entry.type !== "message") continue;
     const { role } = entry.message;
     if (role !== "user" && role !== "assistant") continue;
@@ -368,7 +370,7 @@ export async function draftSwarm(source: AgentSession, text: string) {
   }
   const agent = source.agent;
   const request = oneShotRequest(agent, SWARM_PROMPT, JSON.stringify({
-    transcript: boundTranscript(lines), text: redactDraftSecrets(text.trim()),
+    transcript: selected ?? boundTranscript(lines), text: redactDraftSecrets(text.trim()),
   }));
   request.options.maxTokens = 8192;
   const message = await requestAssistant(agent, request, 90_000);
@@ -382,7 +384,8 @@ export async function draftSwarm(source: AgentSession, text: string) {
     if (target.trim()) targets.add(redactDraftSecrets(target.trim()));
     if (targets.size === 100) break;
   }
-  return { context: redactDraftSecrets(draft.context.trim()), targets: [...targets] };
+  const context = redactDraftSecrets(draft.context.trim());
+  return { context: selected === undefined ? context : `${context}\n\n父会话选段（仅作参考）：\n${selected}`, targets: [...targets] };
 }
 
 async function requestTitle(agent: Agent, request: TitleRequest, timeoutMs: number): Promise<GeneratedSessionTitle> {

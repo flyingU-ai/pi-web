@@ -6,10 +6,9 @@ import {adminFetchInit} from '@/lib/web-admin-client';
 import s from './SwarmControl.module.css';
 type Task={id:string;phase?:string;text:string;sessionId?:string;status:string;live:boolean;result?:string;error?:string};
 type Group={id:string;title:string;tasks:Task[];status:string;concurrency:number};
-type Props={sessionId:string;onOpen:(id:string)=>void;onInsert:(text:string)=>void};
+type Props={sessionId?:string;ensureNewSession:()=>Promise<string|null|undefined>;onReady:(id:string)=>void;onDispatch:(id:string)=>void;onOpen:(id:string)=>void;onInsert:(text:string)=>void};
 const names:Record<string,string>={queued:'待创建',running:'首轮中',completed:'已回复',failed:'失败',interrupted:'待核实'};
-export function SwarmControl({sessionId,onOpen,onInsert}:Props){
- const url=`/api/sessions/${encodeURIComponent(sessionId)}/swarm`;
+export function SwarmControl({sessionId,ensureNewSession,onReady,onDispatch,onOpen,onInsert}:Props){
  const [state,set]=useState<{enabled:boolean;jobs:Group[];maxConcurrency?:number}>();
  const [panel,open]=useState(false),[busy,lock]=useState(false);
  const [error,warn]=useState(''),[selected,select]=useState(''),[filter,show]=useState('全部');
@@ -25,20 +24,26 @@ export function SwarmControl({sessionId,onOpen,onInsert}:Props){
    const n=++seq.current;
    if(body){pending.current=true;lock(true);}
    try{
-     const res=await fetch(url,adminFetchInit(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'}));
+     const id=sessionId??await ensureNewSession();
+     if(n!==seq.current)return;
+     if(!id)throw Error('会话不可用');
+     const res=await fetch(`/api/sessions/${encodeURIComponent(id)}/swarm`,adminFetchInit(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'}));
      const data=await res.json();if(n!==seq.current)return;
      if(!res.ok)throw Error(data.error||'请求失败');
+     if(!sessionId)onReady(id);
      set(data);warn('');
    }catch(e){if(n===seq.current)warn((e as Error).message);}finally{if(body){pending.current=false;lock(false);}}
- },[url]);
+ },[sessionId,ensureNewSession,onReady]);
+ useEffect(()=>()=>{seq.current++;},[]);
  useEffect(()=>{
+   if(!sessionId)return;
    attach(document.querySelector<HTMLElement>(`[data-swarm-host="${CSS.escape(sessionId)}"]`));
-   const refresh=(e:Event)=>{if((e as CustomEvent).detail?.sessionId===sessionId){select('');show('全部');void load();}};
+   const refresh=(e:Event)=>{if((e as CustomEvent).detail?.sessionId===sessionId){select('');show('全部');onDispatch(sessionId);void load();}};
    window.addEventListener('pi:swarm-refresh',refresh);void load();
    return ()=>window.removeEventListener('pi:swarm-refresh',refresh);
- },[load,sessionId]);
+ },[load,sessionId,onDispatch]);
  const enabled=!!state?.enabled,maxConcurrency=state?.maxConcurrency??1;
- useEffect(()=>{window.dispatchEvent(new CustomEvent('pi:swarm-mode',{detail:{sessionId,enabled,maxConcurrency}}));},[enabled,sessionId,maxConcurrency]);
+ useEffect(()=>{if(sessionId)window.dispatchEvent(new CustomEvent('pi:swarm-mode',{detail:{sessionId,enabled,maxConcurrency}}));},[enabled,sessionId,maxConcurrency]);
  useEffect(()=>{if(!enabled||busy)return;const h=setInterval(()=>void load(),panel?4000:20000);return()=>clearInterval(h);},[load,panel,enabled,busy]);
  const jobs=state?.jobs??[],job=jobs.find(j=>j.id===selected)??jobs[0];
  const rows=job?.tasks??[],done=rows.filter(t=>t.status==='completed').length;

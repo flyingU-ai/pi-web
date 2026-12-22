@@ -29,7 +29,7 @@ import type { AppUpdateResponse } from "@/lib/api-types";
 import type { ToolEntry } from "@/lib/tool-presets";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
-import { commitPairDelivery, listUserTurns, mergePairDraft, nextPairSelection, notifyPairChange, otherSeat, PAIR_CHANGE_EVENT, readPairForSession, readPairGroupById, savePairGroup, seatOf, stripUnsentPack, type SessionPair, type SessionPairGroup, type UserTurn } from "@/lib/session-pair";
+import { commitPairDelivery, packIntentConclusions, listUserTurns, mergePairDraft, nextPairSelection, notifyPairChange, otherSeat, PAIR_CHANGE_EVENT, readPairForSession, readPairGroupById, savePairGroup, seatOf, stripUnsentPack, type SessionPair, type SessionPairGroup, type UserTurn } from "@/lib/session-pair";
 import type { PlanEditorPatch, PlanSlotView } from "@/components/PlanClock";
 import { buildPairDraft, PAIR_RANGE_SHORT } from "@/lib/pair-context";
 import { getDraft, setDraft } from "@/lib/draft-store";
@@ -60,7 +60,8 @@ interface Props {
   onSessionForked?: (newSessionId: string) => void;
   onStartFreshSession?: (prompt: string, cwd: string) => boolean;
   modelsRefreshKey?: number;
-  swarmControl?: ReactNode;
+  swarmSessionId?: string;
+  swarmControl?: (ensureNewSession: () => Promise<string | null | undefined>) => ReactNode;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
@@ -269,7 +270,7 @@ function extraRoundsOf(value: unknown): ExtraRoundView[] {
   });
 }
 
-export function ChatWindow({ session, swarmControl, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const [sessionPair, setSessionPair] = useState<SessionPairGroup | null>(null);
   const [pairHint, setPairHint] = useState<string | null>(null);
@@ -557,12 +558,19 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
   }, [isNew, newSessionCwd, ensureNewSession]);
   const pairSeat = seatOf(sessionPair, session?.id || "");
   const userTurns = useMemo(() => listUserTurns(messages, entryIds), [messages, entryIds]);
-  const pairStartIndex = session?.id && sessionPair?.rangeStart?.[session.id]
-    ? userTurns.findIndex((turn) => turn.userEntryId === sessionPair.rangeStart?.[session.id])
-    : -1;
-  const pairEndIndex = session?.id && sessionPair?.rangeEnd?.[session.id]
-    ? userTurns.findIndex((turn) => turn.throughEntryId === sessionPair.rangeEnd?.[session.id])
-    : -1;
+  const [mark, setMark] = useState<{sessionId:string} & ReturnType<typeof nextPairSelection>>();
+  const local = !pairSeat && mark?.sessionId === session?.id ? mark : undefined;
+  const startId = pairSeat && session ? sessionPair?.rangeStart?.[session.id] : local?.startUserId;
+  const endId = pairSeat && session ? sessionPair?.rangeEnd?.[session.id] : local?.endThroughId;
+  const pairStartIndex = startId ? userTurns.findIndex(turn => turn.userEntryId === startId) : -1;
+  const pairEndIndex = endId ? userTurns.findIndex(turn => turn.throughEntryId === endId) : -1;
+  const selection = useMemo(() => {
+    if (!local?.startUserId) return;
+    const first = entryIds.indexOf(local.startUserId);
+    const last = entryIds.indexOf(local.endThroughId ?? '');
+    if (first < 0 || last < first) return { text:'', rounds:0 };
+    return packIntentConclusions(messages.slice(first,last+1),entryIds.slice(first,last+1),undefined,'','local');
+  }, [local, messages, entryIds]);
   const turnsByUserId = useMemo(() => new Map(userTurns.map((turn) => [turn.userEntryId, turn])), [userTurns]);
   const placePairDraft = useCallback(async (
     pair: SessionPairGroup,
@@ -1377,8 +1385,9 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
       ultraOn={ultraOn}
       ultraAvailable={ultraAvailable}
       ultraLimits={ultraLimits}
-      swarmControl={swarmControl}
-      swarmSessionId={swarmControl ? session?.id : undefined}
+      swarmControl={swarmControl?.(ensureNewSession)}
+      selectedContext={selection?.text}
+      swarmSessionId={swarmSessionId}
       onUltraToggle={(on) => { void toggleUltra(on); }}
     />
   );
@@ -1458,7 +1467,7 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
       </div>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {swarmControl && <div data-swarm-host={session?.id} style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}}/>}
+        {swarmControl && <div data-swarm-host={swarmSessionId} style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}}/>}
         {extensionDialog && (
           <ExtensionDialog key={extensionDialog.id} request={extensionDialog} waitingCount={waitingExtensionDialogCount} onRespond={respondToExtensionUi} />
         )}
@@ -1573,7 +1582,7 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
                 const turn = userIdx >= 0 && messages[userIdx]?.role === "user"
                   ? turnsByUserId.get(String(entryIds[userIdx] || ""))
                   : undefined;
-                if (!turn || !pairSeat || !pairRange(turn)) {
+                if (!turn || !pairRange(turn)) {
                   for (const node of nodes) rendered.push(node);
                   return;
                 }
@@ -1787,14 +1796,14 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
             messageRefs={messageRefs}
             entryIds={entryIds}
             onRevealHistory={revealHistoryForMinimap}
-            rangeStart={session?.id ? sessionPair?.rangeStart?.[session.id] : undefined}
-            rangeEnd={session?.id && sessionPair?.rangeEnd?.[session.id]
-              ? userTurns.find((turn) => turn.throughEntryId === sessionPair.rangeEnd?.[session.id])?.userEntryId
-              : undefined}
-            pairHint={pairHint}
-            onSelectTurn={pairSeat ? (userEntryId) => {
+            rangeStart={startId}
+            rangeEnd={userTurns[pairEndIndex]?.userEntryId}
+            pairHint={pairSeat ? pairHint : null}
+            onSelectTurn={session?.id ? (userEntryId) => {
               const turn = turnsByUserId.get(userEntryId);
-              if (turn) togglePairMark(turn);
+              if (!turn) return;
+              if (pairSeat) togglePairMark(turn);
+              else setMark({sessionId:session.id,...nextPairSelection(userTurns,startId,endId,local?.lastClickedUserId,turn)});
             } : undefined}
           />
         )}
@@ -1945,6 +1954,13 @@ export function ChatWindow({ session, swarmControl, searchTarget, onSearchTarget
             </div>
           </div>
         )}
+        {selection && <div style={{display:'flex',gap:10,alignItems:'baseline',padding:'4px 16px',fontSize:12,color:'var(--accent)'}}>
+          <details style={{flex:1,minWidth:0}}><summary style={{cursor:'pointer'}}>{selection.rounds ? `已选 ${selection.rounds} 轮 · ${selection.text.length} 字` : '选区已变化，请重新选择'}</summary>
+            <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'20vh',overflow:'auto',color:'var(--text)'}}>{selection.text}</pre>
+          </details>
+          <button type="button" disabled={!selection.text} onClick={()=>chatInputRef?.current?.insertText(selection.text+'\n',{verbatim:true})}>引用</button>
+          <button type="button" onClick={()=>setMark(undefined)}>清除</button>
+        </div>}
         {chatInputElement}
         <ExtensionStatusBar
           statuses={extensionStatuses}

@@ -4,13 +4,27 @@ import test from 'node:test';
 
 const source = name => readFile(new URL(`./${name}.tsx`, import.meta.url), 'utf8');
 
-test('only persistent main sessions mount one toolbar SwarmControl', async () => {
+test('new, transient and saved main sessions share the Swarm toolbar and real RPC id', async () => {
   const shell = await source('AppShell');
-  assert.match(shell, /import \{ SwarmControl \} from "\.\/SwarmControl"/);
-  assert.match(shell, /const swarmSession = selectedSession && !selectedSession.transient && selectedSession.relation\?\.kind !== "subagent"/);
+  assert.match(shell, /const swarmAllowed = selectedSession\?\.relation\?\.kind !== "subagent";/);
   assert.equal(shell.match(/<SwarmControl\b/g)?.length, 1);
-  assert.match(shell, /swarmSession && \(\s*<SwarmControl\s+key=\{swarmSession.id\}\s+sessionId=\{swarmSession.id\}\s+onOpen=\{handleOpenSession\}/);
-  assert.doesNotMatch(shell, /SessionTasks|swarmDraft|swarmNonce|onSwarm/);
+  assert.match(shell, /swarmDraftSession.key === newSessionDraftKey && swarmDraftSession.admin === adminName/);
+  assert.match(shell, /swarmControl=\{swarmAllowed \? \(ensureNewSession\) => \([\s\S]*?sessionId=\{swarmSessionId\}\s+ensureNewSession=\{ensureNewSession\}/);
+  const control = await source('SwarmControl');
+  assert.match(control, /sessionId\?\?await ensureNewSession\(\)/);
+  assert.match(control, /if\(!sessionId\)onReady\(id\)/);
+  assert.match(control, /detail\?\.sessionId===sessionId[^\n]+onDispatch\(sessionId\)/);
+  assert.match(shell, /handleSwarmDispatch[\s\S]*?activeNewSessionDraftKeyRef.current !== newSessionDraftKey[\s\S]*?rekeyDraft\(newSessionDraftKey, id\)[\s\S]*?handleSessionCreated\(/);
+  const chat = await source('ChatWindow');
+  assert.match(chat, /swarmControl=\{swarmControl\?\.\(ensureNewSession\)\}/);
+  assert.match(chat, /swarmSessionId=\{swarmSessionId\}/);
+  assert.match(chat, /data-swarm-host=\{swarmSessionId\}/);
+});
+
+test('new chat retains Extra alongside Ultra and Swarm', async () => {
+  const chat = await source('ChatWindow');
+  assert.match(chat, /extraOn=\{extraOn\}[^]*?onExtraToggle=\{\(on\) => \{ void toggleExtra\(on\); \}\}/);
+  assert.match(await source('ChatInput'), /\{onExtraToggle && \([^]*?\{onUltraToggle && \([^]*?\{swarmControl\}/);
 });
 
 test('Swarm inserts verbatim and sits between Ultra and the model picker', async () => {
@@ -19,8 +33,6 @@ test('Swarm inserts verbatim and sits between Ultra and the model picker', async
   const input = await source('ChatInput');
   assert.match(input, /const sep = !verbatim &&/);
   assert.match(input, /t\("chat.ultra"\)\}\s*<\/button>\s*\)\}\s*\{swarmControl\}\s*\{\/\* Model selector/);
-  assert.match(await source('ChatWindow'), /swarmControl=\{swarmControl\}/);
-  assert.match(shell, /<ChatWindow\s[^]*?swarmControl=\{swarmSession/);
 });
 
 test('session mentions use row metadata without opening history and preserve image mentions', async () => {
