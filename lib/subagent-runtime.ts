@@ -1,4 +1,5 @@
 import { dirname } from "node:path";
+import { registerProofSession } from './model-proof.mjs';
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   createAgentSessionFromServices,
@@ -409,6 +410,7 @@ export function createSubagentController(
         tools: activeTools,
         excludeTools: [...SUBAGENT_CONTROL_TOOL_NAMES],
       });
+      registerProofSession(inner, childAdmin, parentSessionId);
       skillsBinding.setActiveToolsGetter(() => inner.getActiveToolNames());
       dependencies.registerSession(inner, {
         ...(skillsBinding.getExactSystemPrompt !== undefined
