@@ -1,6 +1,6 @@
 "use client";
 
-import { SwarmControl } from "./SwarmControl";
+import { SwarmControl, SwarmSurface, SWARM_V41 } from "./SwarmControl";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type CSSProperties } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -931,7 +931,15 @@ export function AppShell() {
       .catch(() => {});
   }, []);
 
-  const handleOpenSession = useCallback(async (sessionId: string) => {
+  const swarmNavigation = useRef(0);
+  useLayoutEffect(() => {
+    if (!SWARM_V41) return;
+    swarmNavigation.current++;
+    setSwarmDraftSession(undefined);
+  }, [adminName]);
+  const handleOpenSession = useCallback(async (sessionId: string, fromSwarm = false) => {
+    const navigation = ++swarmNavigation.current;
+    const workspace = workspaceRestoreTokenRef.current;
     // Prefer the catalogue the sidebar already delivered: selecting from it
     // avoids a full detail round trip just to obtain the SessionInfo.
     const catalogued = sessionCatalog.find((s) => s.id === sessionId);
@@ -943,11 +951,14 @@ export function AppShell() {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
       const data = await response.json() as { info?: SessionInfo; error?: string };
       if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
+      if (fromSwarm && (navigation !== swarmNavigation.current || workspace !== workspaceRestoreTokenRef.current)) return;
       handleSelectSession(data.info);
     } catch (error) {
       console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
     }
   }, [handleSelectSession, sessionCatalog]);
+
+  const handleSwarmOpen = useCallback((id: string) => handleOpenSession(id, SWARM_V41), [handleOpenSession]);
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
@@ -2493,6 +2504,7 @@ export function AppShell() {
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+          <SwarmSurface admin={adminName} sessionId={swarmSessionId} onOpen={handleSwarmOpen}>
           {showChat ? (
             <ImageMentionContext.Provider value={handleAtMention}>
             <ChatWindow
@@ -2520,7 +2532,7 @@ export function AppShell() {
                   ensureNewSession={ensureNewSession}
                   onReady={handleSwarmReady}
                   onDispatch={handleSwarmDispatch}
-                  onOpen={handleOpenSession}
+                  onOpen={handleSwarmOpen}
                   onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
                 />
               ) : undefined}
@@ -2597,6 +2609,7 @@ export function AppShell() {
               </div>
             )
           ) : null}
+          </SwarmSurface>
         </div>
       </div>
 

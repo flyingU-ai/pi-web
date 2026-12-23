@@ -3,6 +3,11 @@ import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 
 export function registerNodeInstrumentation(): void {
   configureHttpDispatcher();
+  if (process.env.NEXT_PUBLIC_SWARM_V41 !== '0' && process.env.PI_WEB_SWARM_S1 !== '0') {
+    void import('@/lib/swarm-supervisor').then(m => m.resumeSupervision()).catch(() => {
+      console.error('[swarm] supervisor unavailable');
+    });
+  }
   void import("@/lib/workspace-runner").then(m => m.resumeWorkspaceTasks()).catch(() => {
     console.error("[pi-web] task resume failed");
   });

@@ -14,6 +14,7 @@ import { MessageView } from "./MessageView";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
+import { useSwarmAnchor } from "./SwarmControl";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
@@ -1320,6 +1321,7 @@ export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget
     ? (modelThinkingLevelMaps[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
 
+  const swarmAnchor = useSwarmAnchor();
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
@@ -1467,7 +1469,10 @@ export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget
       </div>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {swarmControl && <div data-swarm-host={swarmSessionId} style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}}/>}
+        {swarmAnchor || swarmControl ? (
+          <div ref={swarmAnchor} data-swarm-host={swarmSessionId}
+            style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}} />
+        ) : null}
         {extensionDialog && (
           <ExtensionDialog key={extensionDialog.id} request={extensionDialog} waitingCount={waitingExtensionDialogCount} onRespond={respondToExtensionUi} />
         )}
