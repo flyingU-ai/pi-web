@@ -1,6 +1,8 @@
 # Assistant 的 PCBA OBB 任务协议
 
-`lib/vision-task.ts` 在启用工具的 Pi 主会话注册 `vision_task`，仅模型直接可见、顺序调用。没有自动执行循环。每次有效调用只发一次请求；不因超时、拒绝或解析失败而重发、接管或扩大范围。操作、对象、板号、类别、数量或授权不明确时先问用户，不猜测，不直接写标注，不覆盖人工或 GT。
+`lib/vision-task.ts` 在启用工具的 Pi 主会话注册 `vision_task`，仅模型直接可见、顺序调用。正常业务优先使用 `auto`：用户只需说板号和目标，Agent 提取 `tasks[].board`/`operation`/`ids|remaining`，后端自动解析数据仓与板卡、匹配长期策略、生成运行级授权、规划并启动，无需 task_id/sample_id/授权 ID/手工点开始。
+
+`auto` 只有历史人工替换（`reannotate`/`legacy_continue`）会触发一次 Pi 原生签名确认，确认摘要绑定当前席位、会话、冻结范围、输入哈希和发布版本；普通标注、修复、重切、类别盘点、候选导入报告直接执行。每次有效调用只发一次请求（确认除外），不自动重发或扩大范围。操作/板号/对象有歧义时先问一次，不猜测，不覆盖人工/GT。
 
 ## 签名与参数
 
@@ -10,7 +12,8 @@
 
 | action | 工具参数 | 返回或约束 |
 | --- | --- | --- |
-| `plan` | `targets, modes, workers, intent?, repair_parts?` | `Run`。沿用工具调用 ID 作为 `request_id`；省略 `intent` 时后端默认 `preview`。`execute` 只表示用户已有执行授权，仍需单独 `start`。 |
+| `auto` | `tasks:[{board,operation,ids?,remaining?,exclude_ids?}], workers?, reason?` | `Run` 或一次 `CONFIRM_REQUIRED`。`operation` 取 `auto`、`annotate`、`repair`、`reannotate`、`legacy_continue`、`recrop`、`calibrate`、`import_review`。工具以调用 ID 作为 `request_id`；高风险历史操作在 `ctx.ui.confirm` 同意后仅重发一次带 `confirm_sha256` 的请求，拒绝则不发第二次。 |
+| `plan` | `targets, modes, workers, intent?, repair_parts?` | 高级手动入口。`Run`。沿用工具调用 ID 作为 `request_id`；省略 `intent` 时后端默认 `preview`。`execute` 只表示用户已有执行授权，仍需单独 `start`。 |
 | `status` | `run_id` | `Run`。`PLANNING` 间隔查询，勿重复 plan。 |
 | `start` | `run_id, scope_sha256` | `Run`。须来自当前席位、会话、任务最近一次有效的 `plan` 或 `status`，状态 `PLANNED`、`intent=execute`、`total>0`。逐项核对授权、数量、板、模式、排除和必要的清单页；不符或不全不得启动。预览不可直接启动。 |
 | `pause`、`resume`、`stop` | `run_id` | `Run`。仅依用户明确意图，区分可恢复暂停与停止，不自动恢复。 |
@@ -20,7 +23,7 @@
 | `inspect` | `run_id` | 下一父会话必审件，或 `{run_id,empty:true}`。见下文。 |
 | `review` | `run_id, key, version, decision, evidence` | `Run`。`decision` 为 `pass`、`hold` 或 `expand`；`evidence` 为非空、非纯空白、最多 2000 字符的本次目视记录。 |
 
-`plan.targets` 含 1 至 1000 个 `{task_id,sample_ids?,ids?,exclude_ids?,labels?}`。`sample_ids` 使用完整 `task_id:板名`，仅明确授权全任务时省略。`ids` 与 `exclude_ids` 限单板，不能相交。`labels` 在各 target 内按类别编号筛选。数组去重由调用者负责，除 `exclude_ids` 外都不能为空。`workers` 为 1 至 6；`modes` 取 `blank` 空白、`rdet` 预标、`repair` 修复 AI 标注。仅 `modes:["repair"]` 可附 `repair_parts:["pad"]`。
+`plan.targets` 含 1 至 1000 个 `{task_id,sample_ids?,ids?,exclude_ids?,labels?}`。`sample_ids` 使用完整 `task_id:板名`，仅明确授权全任务时省略。`ids` 与 `exclude_ids` 限单板，不能相交。`labels` 在各 target 内按类别编号筛选。数组去重由调用者负责，除 `exclude_ids` 外都不能为空。`workers` 为 1 至 6（`auto` 省略时按规模自动选 1–6）；`modes` 取 `blank` 空白、`rdet` 预标、`repair` 修复 AI 标注、`reannotate` 定向重新标定、`legacy_continue` 历史剩余件接续。仅 `modes:["repair"]` 可附 `repair_parts:["pad"]`。
 
 清单入选行是 `{task_id,sample_id,oid,label,mode}`。排除行是 `{task_id,sample_id,oid,label:null,mode:null,reason}`，其中对象排除保留整数 `oid`，整板排除用 `oid:null`，不能当成 0 或省略。不能用清单总数替代计划可执行数量。
 
