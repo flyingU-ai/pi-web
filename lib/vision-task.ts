@@ -9,7 +9,7 @@ import { currentWebAdmin, currentWebAdminBinding } from "./web-admin-scope";
 const ENDPOINT = "http://127.0.0.1:8800/api/annotation-workspace/vision-tasks";
 const RUN_ID = /^[0-9a-f]{32}$/;
 const HEX = /^[0-9a-f]{64}$/;
-const MODES = ["blank", "rdet", "repair"];
+const MODES = ["blank", "rdet", "repair", "reannotate", "legacy_continue"];
 const INTENTS = ["preview", "execute"];
 const ACTIONS = ["plan", "start", "status", "pause", "resume", "stop", "list", "adopt", "manifest", "inspect", "review"];
 const STATES = ["PLANNING", "PLANNED", "QUEUED", "RUNNING", "WAITING_PARENT", "PAUSED", "BLOCKED", "STOPPED",
@@ -167,12 +167,16 @@ function publicRun(data: unknown, expectedId?: string) {
     "INSUFFICIENT_DISK", "INSUFFICIENT_SHM", "RUN_CALL_LIMIT", "GLOBAL_CALL_LIMIT", "RUN_TOKEN_LIMIT",
     "GLOBAL_TOKEN_LIMIT", "BUDGET_UNAVAILABLE", "BUDGET_SHORTFALL", "RUN_PAUSED", "VERSION_NOT_ADMITTED", "DUPLICATE_EXECUTION",
     "COMMIT_UNKNOWN", "SUBMITTED_OR_CLAIMED", "LEASE_UNCONSUMED", "NOT_SENT", "STALE_PROOF", "QUALITY_CHANGED",
-    "PROTECTED_OR_HELD", "TARGET_CHANGED", "TRANSACTION_CONFLICT", "LEASE_MISMATCH"].includes(reason)) summary.error = reason;
+    "PROTECTED_OR_HELD", "TARGET_CHANGED", "TRANSACTION_CONFLICT", "LEASE_MISMATCH",
+    "AUTHORIZATION_REQUIRED", "AUTHORIZATION_BOUND", "AUTHORIZATION_REVOKED", "AUTHORIZATION_EXPIRED",
+    "AUTHORIZATION_CHANGED", "AUTHORIZATION_SCOPE_MISMATCH", "AUTHORIZATION_SOURCE_CHANGED",
+    "NOT_HISTORICAL_PENDING", "CLASS_CHANGE_REVIEW_REQUIRED", "CLASS_CHANGE_NOT_APPLIED"].includes(reason)) summary.error = reason;
   if (record(source.counts)) summary.counts = counters(source.counts, COUNTS);
   if (record(source.skipped)) summary.skipped = counters(source.skipped, [
     "EXPLICIT_EXCLUSION", "PROTECTED", "HUMAN_OR_UNKNOWN", "UNKNOWN_SOURCE", "NOT_REQUESTED", "INVALID_CROP",
     "BOARD_SUBMITTED_OR_CLAIMED", "BOARD_UNRESOLVED_TRANSACTION", "NEEDS_RECROP", "L0_MISMATCH", "LABEL_MISMATCH",
     "LABEL_FILTER", "LABEL_EXCLUSION", "ALREADY_SIGNED", "L2_NORMALIZATION_REQUIRED", "HUMAN_RECROP", "PAD_REVIEW", "EXCLUDED", "PAUSED_LEGACY", "INPUT_LIMIT",
+    "AUTHORIZATION_REQUIRED", "AUTHORIZATION_SOURCE_CHANGED", "NOT_HISTORICAL_PENDING", "PROTECTED_OR_HELD",
   ]);
   if (typeof source.boards_truncated === "boolean") summary.boards_truncated = source.boards_truncated;
   if (record(source.quality)) summary.quality = counters(source.quality, ["pending", "pass", "hold", "expand"]);
@@ -326,7 +330,7 @@ export function createVisionTaskExtension(getSessionId: () => string, getOwner: 
       exposure: "model-only",
       executionMode: "sequential",
       promptSnippet: "按用户授权规划、控制和逐件目视复核 PCBA OBB 任务。",
-      description: "plan 必传 targets、modes（blank 空白、rdet 预标、repair 修复 AI 标注）、workers（1–6）。"
+      description: "plan 必传 targets、modes（blank 空白、rdet 预标、repair 修复 AI 标注、reannotate 定向重新标定、legacy_continue 历史剩余件接续；后两者必须匹配管理员定向授权）、workers（1–6）。"
         + "每个 target 可按 labels 限类；ids、exclude_ids 限单板；仅纯 repair 可传 repair_parts=['pad']。"
         + "intent 默认 preview，不自动启动。仅用户明确要求执行才用 execute；plan、adopt 均不代表已启动。"
         + "PLANNING 用原 run_id 间隔短查 status，勿重复 plan。call_shortfall 大于零则报告预算不足，禁止启动、拆单绕过或修改限额。PLANNED 时核对 summary、boards、skipped 和 manifest（含排除，offset 默认 0，每页 100 条），"
@@ -403,8 +407,27 @@ export function createVisionTaskExtension(getSessionId: () => string, getOwner: 
             body, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           });
           if (!response.ok) {
-            await response.body?.cancel();
-            return failure(`平台拒绝任务请求（HTTP ${response.status}），请核对授权、范围及任务状态。`);
+            let code = "";
+            try {
+              const text = await response.text();
+              if (text.length <= 4096) {
+                const body = JSON.parse(text);
+                const detail = body && typeof body === "object" ? (body.detail ?? body) : null;
+                if (detail && typeof detail === "object" && typeof detail.code === "string") code = detail.code;
+              }
+            } catch {}
+            const hints: Record<string, string> = {
+              AUTHORIZATION_REQUIRED: "缺少匹配当前板/元件/操作模式的定向授权，请管理员先创建授权。",
+              AUTHORIZATION_BOUND: "该定向授权已绑定到其他任务，请重新创建授权。",
+              AUTHORIZATION_REVOKED: "定向授权已撤销，请重新创建授权。",
+              AUTHORIZATION_EXPIRED: "定向授权已过期，请重新创建授权。",
+              AUTHORIZATION_CHANGED: "定向授权内容已变化，请重新创建授权。",
+              AUTHORIZATION_SCOPE_MISMATCH: "目标不在定向授权范围内。",
+              AUTHORIZATION_SOURCE_CHANGED: "授权后目标原图/对象/det 已变化，请重新审核并创建授权。",
+              NOT_HISTORICAL_PENDING: "目标不在冻结的历史剩余件清单，或仍受其他保护。",
+            };
+            const hint = hints[code] ?? "请核对授权、范围及任务状态。";
+            return failure(`平台拒绝任务请求（HTTP ${response.status}${code ? ` ${code}` : ""}）：${hint}`);
           }
           const data = await readResult(response, action === "inspect");
           signal?.throwIfAborted();
