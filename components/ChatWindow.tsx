@@ -14,7 +14,6 @@ import { MessageView } from "./MessageView";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
-import { useSwarmAnchor } from "./SwarmControl";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
@@ -61,8 +60,6 @@ interface Props {
   onSessionForked?: (newSessionId: string) => void;
   onStartFreshSession?: (prompt: string, cwd: string) => boolean;
   modelsRefreshKey?: number;
-  swarmSessionId?: string;
-  swarmControl?: (ensureNewSession: () => Promise<string | null | undefined>) => ReactNode;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
@@ -271,7 +268,7 @@ function extraRoundsOf(value: unknown): ExtraRoundView[] {
   });
 }
 
-export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onFilesystemMaybeChanged, onAttentionNeeded, onSessionCreated, onSessionForked, onStartFreshSession, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onFilesUploaded, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, storageScope = "", initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const [sessionPair, setSessionPair] = useState<SessionPairGroup | null>(null);
   const [pairHint, setPairHint] = useState<string | null>(null);
@@ -1321,7 +1318,6 @@ export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget
     ? (modelThinkingLevelMaps[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
 
-  const swarmAnchor = useSwarmAnchor();
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
@@ -1387,9 +1383,6 @@ export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget
       ultraOn={ultraOn}
       ultraAvailable={ultraAvailable}
       ultraLimits={ultraLimits}
-      swarmControl={swarmControl?.(ensureNewSession)}
-      selectedContext={selection?.text}
-      swarmSessionId={swarmSessionId}
       onUltraToggle={(on) => { void toggleUltra(on); }}
     />
   );
@@ -1469,10 +1462,6 @@ export function ChatWindow({ session, swarmControl, swarmSessionId, searchTarget
       </div>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {swarmAnchor || swarmControl ? (
-          <div ref={swarmAnchor} data-swarm-host={swarmSessionId}
-            style={{position:'absolute',inset:`0 ${isMobile?0:CHAT_MINIMAP_WIDTH}px 0 0`,pointerEvents:'none',overflow:'hidden',zIndex:15}} />
-        ) : null}
         {extensionDialog && (
           <ExtensionDialog key={extensionDialog.id} request={extensionDialog} waitingCount={waitingExtensionDialogCount} onRespond={respondToExtensionUi} />
         )}

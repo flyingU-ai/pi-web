@@ -25,6 +25,7 @@ test("renders the Ultra toggle beside Plan and Extra and can be pressed", () => 
     onPlanToggle() {},
     onPlanAdd: async () => null,
     onPlanRemove() {},
+    onExtraToggle() {},
     onUltraToggle() {},
     ultraOn: true,
     ultraAvailable: true,
@@ -33,6 +34,7 @@ test("renders the Ultra toggle beside Plan and Extra and can be pressed", () => 
   assert.match(html, /aria-pressed="true"[^>]*title="[^"]*concurrency 3[^"]*max 6 subagents[^"]*depth 1[^"]*2\.0M tokens/);
   assert.match(html, />Ultra<\/button>/);
   assert.match(html, />Plan<\/button>/);
+  assert.match(html, />Extra<\/button>/);
 });
 
 test("Ultra toggle is disabled when built-in subagents are unavailable", () => {

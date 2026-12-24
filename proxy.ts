@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isBlockedAdminLeaf } from "@/lib/admin-leaf";
-import { signAdminCookie, ticketSecret, verifyAdminTicket } from "@/lib/admin-ticket";
+import { signAdminCookie, ticketSecret, verifyAdminTicketClaims } from "@/lib/admin-ticket";
 import {
   getAuthRetryAfterMs,
   recordAuthFailure,
@@ -57,9 +57,8 @@ function isSpaNavigation(request: NextRequest): boolean {
   );
 }
 
-function setLeafCookies(response: NextResponse, leaf: string): void {
+function setLeafCookies(response: NextResponse, leaf: string, adminValue: string): void {
   const options = { path: "/", sameSite: "lax" as const, maxAge: 60 * 60 * 24 * 30 };
-  const adminValue = adminCookieIsSigned() ? signAdminCookie(leaf, ticketSecret()) : leaf;
   response.cookies.set(WEB_ADMIN_COOKIE, adminValue, { ...options, httpOnly: true });
   response.cookies.set("aoi_leaf", leaf, { ...options, httpOnly: false });
 }
@@ -142,26 +141,31 @@ function withVerifiedLeaf(request: NextRequest, response: NextResponse): NextRes
     return response;
   }
   const ticket = request.nextUrl.searchParams.get("ticket") || "";
-  const leaf = ticket ? verifyAdminTicket(ticket, ticketSecret()) : "";
-  const cookie = leafFromAdminCookie(cookieValue(request.headers.get("cookie") || "", WEB_ADMIN_COOKIE));
   const header = sanitizeWebAdmin(request.headers.get(WEB_ADMIN_HEADER) || "");
   const queryAdmin = sanitizeWebAdmin(request.nextUrl.searchParams.get("admin") || "");
 
   if (ticket) {
-    if (!leaf) return unauthorized();
+    const secret = ticketSecret();
+    const claims = verifyAdminTicketClaims(ticket, secret);
+    if (!claims || (claims.binding && !adminCookieIsSigned())) return unauthorized();
+    const { leaf, binding } = claims;
     if ((header && header !== leaf) || (queryAdmin && queryAdmin !== leaf)) return leafMismatch(isApiRequest);
-    if (!isApiRequest) {
+    const adminValue = adminCookieIsSigned() ? signAdminCookie(leaf, secret, undefined, undefined, binding) : leaf;
+    if (isApiRequest) {
+      // Set-Cookie alone would leave this route running under the previous seat.
+      request.cookies.set(WEB_ADMIN_COOKIE, adminValue);
+      response = NextResponse.next({ request: { headers: request.headers } });
+    } else {
       const clean = request.nextUrl.clone();
       clean.searchParams.delete("ticket");
       clean.searchParams.delete("admin");
-      const redirected = NextResponse.redirect(clean, 303);
-      setLeafCookies(redirected, leaf);
-      return redirected;
+      response = NextResponse.redirect(clean, 303);
     }
-    setLeafCookies(response, leaf);
+    setLeafCookies(response, leaf, adminValue);
     return response;
   }
 
+  const cookie = leafFromAdminCookie(cookieValue(request.headers.get("cookie") || "", WEB_ADMIN_COOKIE));
   if (header && header !== cookie) return leafMismatch(isApiRequest);
   if (queryAdmin && queryAdmin !== cookie) return leafMismatch(isApiRequest);
   if (!cookie) return unauthorized();

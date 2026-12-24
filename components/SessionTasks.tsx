@@ -8,7 +8,7 @@ import { FlywheelComposer } from './FlywheelComposer';
 import { adminFetchInit } from "@/lib/web-admin-client";
 import styles from "./SessionTasks.module.css";
 
-import { SwarmBoard } from './SwarmBoard';
+import { FlywheelBoard } from './FlywheelBoard';
 type Props = { initialPrompt?:string;promptNonce?:number;sessionId:string; parentName?:string; onOpen?:(id:string)=>void };
 export type Job = {
   created?:number;
@@ -147,9 +147,9 @@ function Manager({ sessionId,initialPrompt,promptNonce,parentName,onOpen }: Prop
     if(await keyedPost({action:'append',jobId:job?.id,tasks},form))show('全部');
   }
   return <>
-    <button type="button" className={styles.trigger} title="子会话调度" aria-label="子会话调度" aria-haspopup="dialog" onClick={()=>{setMounted(true);setOpen(true);}}><Network size={16}/><span>Swarm</span></button>
+    <button type="button" className={styles.trigger} title="子会话调度" aria-label="子会话调度" aria-haspopup="dialog" onClick={()=>{setMounted(true);setOpen(true);}}><Network size={16}/><span>调度</span></button>
     {mounted && createPortal(<dialog ref={dialog} className={styles.dialog} aria-label="子会话调度" onClose={()=>setOpen(false)} onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
-      <header className={styles.top}><Network size={18}/><strong>Swarm 工作台</strong><span><ShieldCheck size={14}/>只读复核</span>
+      <header className={styles.top}><Network size={18}/><strong>子会话调度</strong><span><ShieldCheck size={14}/>只读复核</span>
         {!creating && job && <button className={styles.primary} onClick={()=>{setSeed('');compose(true);setError('');}}><Plus size={15}/>新建调度</button>}
         <button title="关闭" aria-label="关闭" onClick={()=>dialog.current?.close()}><X size={17}/></button>
       </header>
@@ -168,7 +168,7 @@ function Manager({ sessionId,initialPrompt,promptNonce,parentName,onOpen }: Prop
           </>:<div key={job.id}>
             <select className={styles.mobile} aria-label="切换任务组" value={job.id} onChange={e=>choose(e.target.value)}>{jobs.map(j=><option key={j.id} value={j.id}>{j.title}</option>)}</select>
             <div className={styles.heading}><h2>{job.title}</h2><span>{labels[job.status]}</span></div>
-            {job.source&&<SwarmBoard url={url} job={job} tree={tree} onTree={setTree} busy={busy} onAction={p=>void keyedPost({...p,jobId:job.id})}/>}
+            {job.source&&<FlywheelBoard url={url} job={job} tree={tree} onTree={setTree} busy={busy} onAction={p=>void keyedPost({...p,jobId:job.id})}/>}
             {job.source&&tree&&<p style={{overflowWrap:'anywhere'}}>{job.source.repo?job.source.repo+' · ':''}@{job.source.warehouse} · 候选收齐 {collected}/{samples.length} 张 · 待人工验收</p>}
             <div className={styles.summary}><b>{done} / {rows.length} {job.source?'项结构通过':'批完成'}</b><span>{counts['执行中']} 个子会话执行中</span><strong>{Math.round(100*done/rows.length)}%</strong></div>
             <div className={styles.track}>{rows.slice(0,80).map((t,i)=>rows.length<=80?<i key={i} data-state={t.status==='running'?t.phase:t.status}/>:null)}{rows.length>80&&<i style={{flex:'none',width:`${100*done/rows.length}%`}} data-state="completed"/>}</div>

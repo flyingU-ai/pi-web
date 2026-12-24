@@ -631,6 +631,7 @@ test("handleSend lets a handled /mcp through while streaming and sends an unowne
   const run = async (value, { isStreaming, handled }) => {
     const calls = { builtin: [], sent: [] };
     const handleSend = chatInputCallback("handleSend", {
+      planOpen: false,
       value,
       attachedImages: [],
       onAudioUnlock() {},
@@ -646,6 +647,9 @@ test("handleSend lets a handled /mcp through while streaming and sends an unowne
   assert.deepEqual(await run("/mcp", { isStreaming: true, handled: true }), { builtin: ["/mcp"], sent: [] });
   assert.deepEqual(await run("/mcp", { isStreaming: false, handled: true }), { builtin: ["/mcp"], sent: [] });
   assert.deepEqual(await run("/mcp", { isStreaming: false, handled: false }), { builtin: ["/mcp"], sent: ["/mcp"] });
+  assert.deepEqual(await run("ordinary message", { isStreaming: false, handled: false }), {
+    builtin: ["ordinary message"], sent: ["ordinary message"],
+  });
   // Streaming without steer handlers keeps any other message in the composer, as before.
   assert.deepEqual(await run("/mcp login", { isStreaming: true, handled: false }), { builtin: [], sent: [] });
 });

@@ -15,7 +15,7 @@ export function summarize(job:Job){
   durations.sort((a,b)=>a-b);
   const samples=[...groups.values()];
   const complete=samples.filter(rows=>job.source?.roles.every(r=>rows.some(t=>t.assignment?.role===r&&t.status==='completed')));
-  const report={schema:'swarm.candidate.v1',jobId:job.id,title:job.title,created:job.created,status:job.status,
+  const report={schema:'flywheel.candidate.v1',jobId:job.id,title:job.title,created:job.created,status:job.status,
     samples:samples.length,collected:complete.length,retainedSamples:complete.filter(rows=>rows.every(t=>t.review?.decision==='retain')).length,
     pending:job.tasks.filter(pending).length,rejected:job.tasks.filter(t=>t.review?.decision==='reject').length,
     errors:job.tasks.filter(t=>['failed','interrupted'].includes(t.status)).length,

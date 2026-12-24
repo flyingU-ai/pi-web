@@ -46,6 +46,7 @@ import {
   readSubagentSessionResources,
   subagentExtensionLoaderOptions,
   SUBAGENT_CONTROL_TOOL_NAMES,
+  SUBAGENT_META_TYPE,
 } from "./subagents";
 import { createSubagentController } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
@@ -53,6 +54,7 @@ import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createUltraExtension } from "./ultra-extension";
+import { createVisionTaskExtension } from "./vision-task";
 import { readUltraLimits } from "./ultra-mode";
 import { createPiWebBuiltinExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
@@ -2409,6 +2411,10 @@ export async function startRpcSession(
         sessionManager.getEntries() as unknown as SessionEntry[],
       )
     : null;
+  // Older children can have metadata but no usable resource snapshot.
+  const legacyChild = sessionFile && !subagentResources && sessionManager.getEntries().some(
+    entry => entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE,
+  );
   const persistedToolNames = subagentResources
     ? undefined
     : readSessionToolSelection(sessionManager.getEntries() as unknown as SessionEntry[]);
@@ -2524,6 +2530,10 @@ export async function startRpcSession(
                 isBuiltInSubagentsEnabled,
               ),
               ultraExtension,
+              ...(legacyChild ? [] : [createVisionTaskExtension(
+                () => sessionManager.getSessionId(),
+                () => adminFromSessionFile(sessionManager.getSessionFile() ?? ""),
+              )]),
             ],
             extensionsOverride: (base) => preferUserBashExtension(preferPiWebSubagentExtension(base)),
           },

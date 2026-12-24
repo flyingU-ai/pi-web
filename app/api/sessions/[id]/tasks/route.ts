@@ -29,7 +29,7 @@ function handle(req:Request,ctx:Context,write:boolean){
         if(!admin||!a||!job?.source)throw new JobError('候选不可用');
         const image=await verifySource(job.source,a,adminCodeHome(admin),warehouseRoot()).catch(()=>{throw new JobError('原图或标注版本已变，请重新核验');});
         if(body.action==='preview')return new Response(new Uint8Array(image),{headers:{'Content-Type':'image/png','Cache-Control':'private, no-store'}});
-        const {reviewCandidate}=await import('@/lib/swarm-review');
+        const {reviewCandidate}=await import('@/lib/flywheel-review');
         return Response.json({jobs:reviewCandidate(file,id,currentWebAdmin(),body)});
       }
       let flow;

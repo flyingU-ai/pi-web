@@ -1,6 +1,5 @@
 "use client";
 
-import { SwarmControl, SwarmSurface, SWARM_V41 } from "./SwarmControl";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type CSSProperties } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -314,7 +313,6 @@ export function AppShell() {
     reclampSidebarWidth();
     reclampRightPanelWidth();
   }, [reclampRightPanelWidth, reclampSidebarWidth, rightPanelOpen]);
-  const [swarmDraftSession, setSwarmDraftSession] = useState<{ key: string; id: string; admin: string }>();
   const chatInputRef = useRef<ChatInputHandle | null>(null);
   const [pendingQuotePrompt, setPendingQuotePrompt] = useState<{ sessionId: string; text: string } | null>(null);
   const [pendingFreshPrompt, setPendingFreshPrompt] = useState<string | null>(null);
@@ -931,15 +929,7 @@ export function AppShell() {
       .catch(() => {});
   }, []);
 
-  const swarmNavigation = useRef(0);
-  useLayoutEffect(() => {
-    if (!SWARM_V41) return;
-    swarmNavigation.current++;
-    setSwarmDraftSession(undefined);
-  }, [adminName]);
-  const handleOpenSession = useCallback(async (sessionId: string, fromSwarm = false) => {
-    const navigation = ++swarmNavigation.current;
-    const workspace = workspaceRestoreTokenRef.current;
+  const handleOpenSession = useCallback(async (sessionId: string) => {
     // Prefer the catalogue the sidebar already delivered: selecting from it
     // avoids a full detail round trip just to obtain the SessionInfo.
     const catalogued = sessionCatalog.find((s) => s.id === sessionId);
@@ -951,14 +941,11 @@ export function AppShell() {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
       const data = await response.json() as { info?: SessionInfo; error?: string };
       if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
-      if (fromSwarm && (navigation !== swarmNavigation.current || workspace !== workspaceRestoreTokenRef.current)) return;
       handleSelectSession(data.info);
     } catch (error) {
       console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
     }
   }, [handleSelectSession, sessionCatalog]);
-
-  const handleSwarmOpen = useCallback((id: string) => handleOpenSession(id, SWARM_V41), [handleOpenSession]);
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
@@ -1239,27 +1226,6 @@ export function AppShell() {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
-  const swarmAllowed = selectedSession?.relation?.kind !== "subagent";
-  const swarmSessionId = selectedSession?.id ?? (swarmDraftSession && swarmDraftSession.key === newSessionDraftKey && swarmDraftSession.admin === adminName ? swarmDraftSession.id : undefined);
-  const handleSwarmReady = useCallback((id: string) => {
-    if (newSessionDraftKey && activeNewSessionDraftKeyRef.current === newSessionDraftKey)
-      setSwarmDraftSession({ key: newSessionDraftKey, id, admin: adminName });
-  }, [newSessionDraftKey, adminName]);
-  const handleSwarmDispatch = useCallback((id: string) => {
-    if (selectedSession?.id === id && selectedSession.transient) {
-      setRefreshKey(k => k + 1);
-      hydrateSelectedSession(id);
-      return;
-    }
-    if (!newSessionDraftKey || !effectiveNewSessionCwd || activeNewSessionDraftKeyRef.current !== newSessionDraftKey) return;
-    const input = chatInputRef.current;
-    if (input) input.rekeyDraft(newSessionDraftKey, id);
-    else rekeyDraft(newSessionDraftKey, id);
-    window.dispatchEvent(new CustomEvent("pi:session-promoted", { detail: { draftKey: newSessionDraftKey, sessionId: id } }));
-    const now = new Date().toISOString();
-    handleSessionCreated({ id, path: "", cwd: effectiveNewSessionCwd, created: now, modified: now,
-      messageCount: 0, firstMessage: "(no messages)", transient: false }, newSessionDraftKey);
-  }, [selectedSession, newSessionDraftKey, effectiveNewSessionCwd, handleSessionCreated, hydrateSelectedSession]);
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
@@ -2504,7 +2470,6 @@ export function AppShell() {
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-          <SwarmSurface admin={adminName} sessionId={swarmSessionId} onOpen={handleSwarmOpen}>
           {showChat ? (
             <ImageMentionContext.Provider value={handleAtMention}>
             <ChatWindow
@@ -2524,18 +2489,6 @@ export function AppShell() {
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
-              swarmSessionId={swarmAllowed ? swarmSessionId : undefined}
-              swarmControl={swarmAllowed ? (ensureNewSession) => (
-                <SwarmControl
-                  key={`${adminName}:${selectedSession?.id ?? newSessionDraftKey}`}
-                  sessionId={swarmSessionId}
-                  ensureNewSession={ensureNewSession}
-                  onReady={handleSwarmReady}
-                  onDispatch={handleSwarmDispatch}
-                  onOpen={handleSwarmOpen}
-                  onInsert={(text: string) => chatInputRef.current?.insertText(text, { verbatim: true })}
-                />
-              ) : undefined}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}
@@ -2609,7 +2562,6 @@ export function AppShell() {
               </div>
             )
           ) : null}
-          </SwarmSurface>
         </div>
       </div>
 

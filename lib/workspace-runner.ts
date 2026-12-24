@@ -1,22 +1,10 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { claim, deferClaim, swarmCapacity, startSwarmClaim, heartbeat, leaseMs, recover, report, suffix, transact, type Lease } from './workspace-jobs';
+import { claim, deferClaim, isWorkspaceJob, maxWorkspaceConcurrency, heartbeat, leaseMs, recover, report, suffix, transact, type Lease } from './workspace-jobs';
 import { abortSubagent, startWorkspaceWorker } from './rpc-manager';
-import { currentWebAdmin,adminFromSessionFile, runWithWebAdmin, sessionsStoreRoot } from './web-admin-scope';
+import { adminFromSessionFile, runWithWebAdmin, sessionsStoreRoot } from './web-admin-scope';
 
-import {SubagentQueue} from './subagent-queue';
-import {subagentTarget} from './subagent-scheduler';
-import {getRpcSession} from './rpc-manager';
-const globalQueue=globalThis as typeof globalThis & {swarmChats?:SubagentQueue<void>};
-const chats=globalQueue.swarmChats??=new SubagentQueue<void>();
-function swarmTarget(sid:string){
-  const model=getRpcSession(sid)?.inner.model??undefined;
-  // subagentTarget reads only these two fields; keep Ultra's defaults untouched.
-  const limits={maxConcurrent:swarmCapacity(),localMaxConcurrent:1};
-  return subagentTarget(model,limits as import('./ultra-mode').UltraLimits);
-}
-export function swarmMaxConcurrency(sid:string){return swarmTarget(sid).limit??swarmCapacity();}
 interface Pool {
   active: Map<string,{ job:string; stop:AbortController; child?:string }>;
   timers: Map<string,ReturnType<typeof setTimeout>>;
@@ -47,9 +35,8 @@ export function wake(file:string,sid:string){ arm(file,sid,0); }
 function pump(file:string,sid:string){
   if(!existsSync(file)||!existsSync(file+suffix))return;
   initialize(file,sid);
-  const max=swarmMaxConcurrency(sid);
-  for(let n=0;n<Math.max(3,max);n++){
-    const lease=claim(file,sid,undefined,max);
+  for(let n=0;n<maxWorkspaceConcurrency;n++){
+    const lease=claim(file,sid);
     if(!lease) break;
     void execute(file,sid,lease).catch(()=>console.error('[tasks] worker bookkeeping failed',sid));
   }
@@ -87,25 +74,6 @@ async function execute(file:string,sid:string,lease:Lease){
   const cleanup=()=>{clearInterval(pulse);clearTimeout(deadline);};
   active.stop.signal.addEventListener('abort',cleanup,{once:true});
   try {
-    if(lease.shared){
-      const parent=getRpcSession(sid);
-      if(!parent?.isAlive()||parent.sessionFile!==file||adminFromSessionFile(file)!==currentWebAdmin()){
-        deferClaim(file,sid,lease,'请打开主会话再继续');return;
-      }
-      const admin=currentWebAdmin();
-      const target=swarmTarget(sid);
-      const item=chats.enqueue(sid,target.limit,()=>runWithWebAdmin(admin,async()=>{
-        const {launchChild}=await import('./swarm-child');
-        if(active.stop.signal.aborted||!startSwarmClaim(file,sid,lease))return;
-        const prompt=`${lease.shared}\n\n本会话仅处理以下分工，不再派生子会话。范围冲突或涉及未授权写入时停下询问。\n${task.text}`;
-        const result=await launchChild(sid,prompt,task.text.slice(0,72),id=>{
-          if(!report(file,sid,lease,{status:'running',phase:'running',sessionId:id}))throw Error('租约已失效');
-        });
-        report(file,sid,lease,{status:'completed',sessionId:result.id,result:result.summary.slice(0,1200)});
-      }),()=>{},undefined,target);
-      active.stop.signal.addEventListener('abort',()=>item.cancel(),{once:true});
-      await item.promise;return;
-    }
     let prompt=task.text;
     const {source}=lease;
     const a=task.assignment;
@@ -168,7 +136,11 @@ export function resumeWorkspaceTasks(){
       try{
         const db=new DatabaseSync(file+suffix,{readOnly:true});
         let sid:string;
-        try{sid=String(db.prepare('SELECT sid FROM state WHERE id=1').get()?.sid??'');}finally{db.close();}
+        try {
+          const state=db.prepare('SELECT sid,body FROM state WHERE id=1').get();
+          if(!state || !JSON.parse(String(state.body)).some(isWorkspaceJob)) continue;
+          sid=String(state.sid??'');
+        } finally {db.close();}
         if(sid && entry.name.endsWith(`_${sid}.jsonl${suffix}`)) runWithWebAdmin(admin,()=>{initialize(file,sid);wake(file,sid);});
       }catch{console.error('[tasks] restore failed');}
     }

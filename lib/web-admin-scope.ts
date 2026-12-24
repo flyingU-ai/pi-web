@@ -7,13 +7,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import { isBlockedAdminLeaf } from "./admin-leaf";
-import { ticketSecret, verifyAdminCookie } from "./admin-ticket";
+import { type AdminClaims, ticketSecret, verifyAdminCookieClaims } from "./admin-ticket";
 
 export const WEB_ADMIN_COOKIE = "aoi_admin";
 export const WEB_ADMIN_HEADER = "x-aoi-admin";
 export const NO_ADMIN_LEAF = "_no_admin";
 
 const adminAls = new AsyncLocalStorage<string>();
+const bindingAls = new AsyncLocalStorage<string>();
+
+/** Request-only proof from a signed login cookie, never from a session or header. */
+export function currentWebAdminBinding(): string {
+  return bindingAls.getStore() ?? "";
+}
 
 export function sanitizeWebAdmin(admin: string): string {
   const name = String(admin || "")
@@ -70,38 +76,45 @@ export function adminCookieIsSigned(): boolean {
   );
 }
 
-/** Leaf inside the login cookie. Empty when a required signature is missing or forged. */
-export function leafFromAdminCookie(raw: string): string {
+function claimsFromAdminCookie(raw: string): AdminClaims | undefined {
   const value = String(raw || "").trim();
-  if (!value) return "";
-  if (!adminCookieIsSigned()) return sanitizeWebAdmin(value);
-  return verifyAdminCookie(value, ticketSecret());
+  if (!value) return;
+  if (!adminCookieIsSigned()) return { leaf: sanitizeWebAdmin(value) };
+  return verifyAdminCookieClaims(value, ticketSecret());
 }
 
-/**
- * The httpOnly cookie is the login. A request header or `?admin=` cannot
- * choose a leaf. A header that names someone else fails closed.
- */
-export function adminFromRequest(req: Request): string {
+/** Leaf inside the login cookie. Empty when a required signature is missing or forged. */
+export function leafFromAdminCookie(raw: string): string {
+  return claimsFromAdminCookie(raw)?.leaf ?? "";
+}
+
+/** The cookie is the login. Neither a header nor `?admin=` can choose a leaf or binding. */
+function claimsFromRequest(req: Request): AdminClaims | undefined {
+  const claims = claimsFromAdminCookie(cookieValue(req.headers.get("cookie") || "", WEB_ADMIN_COOKIE));
+  if (!claims?.leaf || isBlockedAdminLeaf(claims.leaf)) return;
   const header = sanitizeWebAdmin(req.headers.get(WEB_ADMIN_HEADER) || "");
-  const cookie = leafFromAdminCookie(cookieValue(req.headers.get("cookie") || "", WEB_ADMIN_COOKIE));
-  if (!cookie || isBlockedAdminLeaf(cookie)) return "";
-  if (header && header !== cookie) return "";
+  if (header && header !== claims.leaf) return;
   try {
     const query = sanitizeWebAdmin(new URL(req.url).searchParams.get("admin") || "");
-    if (query && query !== cookie) return "";
+    if (query && query !== claims.leaf) return;
   } catch {
     // Requests without an absolute URL still have the cookie.
   }
-  return cookie;
+  return claims;
+}
+
+export function adminFromRequest(req: Request): string {
+  return claimsFromRequest(req)?.leaf ?? "";
 }
 
 export function withWebAdmin<T>(req: Request, fn: () => T): T {
-  return adminAls.run(adminFromRequest(req), fn);
+  const claims = claimsFromRequest(req);
+  return adminAls.run(claims?.leaf ?? "", () => bindingAls.run(claims?.binding ?? "", fn));
 }
 
 export function runWithWebAdmin<T>(admin: string, fn: () => T): T {
-  return adminAls.run(sanitizeWebAdmin(admin), fn);
+  // A synthetic admin scope must not inherit a surrounding request's proof.
+  return adminAls.run(sanitizeWebAdmin(admin), () => bindingAls.run("", fn));
 }
 
 export function sessionsStoreRoot(warehouse = warehouseRoot()): string {

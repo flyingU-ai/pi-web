@@ -12,7 +12,6 @@ export interface Task {
 }
 export interface Job {
   source?:Source;
-  shared?:string;trial?:boolean;
   id:string; title:string; concurrency:number; at?:string; created:number;
   status:'scheduled'|'running'|'paused'|'completed'|'review'|'cancelled'; tasks:Task[];
 }
@@ -27,12 +26,9 @@ function input(tasks:unknown):Task[] {
     return {id:randomUUID(),text:text.trim(),status:'queued',attempt:0};
   });
 }
-export function swarmCapacity(){
-  const configured=Number(process.env.PI_WEB_ULTRA_MAX_CONCURRENT);
-  return Number.isInteger(configured)&&configured>0 ? Math.min(8,configured) : 8;
-}
-function limit(n:unknown,swarm?:{maxConcurrency?:number;context:string}) {
-  const max=swarm?Math.min(swarmCapacity(),swarm.maxConcurrency??8):3;
+export const maxWorkspaceConcurrency = 3;
+function limit(n:unknown) {
+  const max = maxWorkspaceConcurrency;
   check(typeof n==='number' && Number.isInteger(n) && n>=1 && n<=max,`Concurrency must be 1–${max}`);
   return n;
 }
@@ -55,6 +51,11 @@ function settle(j:Job) {
   if(j.status==='cancelled' || j.tasks.some(t=>t.status==='running'||ready(j,t))) return;
   j.status=j.tasks.every(t=>t.status==='completed')?'completed':'review';
 }
+// Older stores may also contain delegated chats. Keep those records on disk,
+// outside task APIs, quotas, lease recovery and background execution.
+export function isWorkspaceJob(job: Job): boolean {
+  return !("shared" in job || "trial" in job);
+}
 // A short synchronous transaction only. Never hold a database lock during model calls.
 export function transact<T>(file:string,sid:string,fn:(jobs:Job[],db:DatabaseSync)=>T):T {
   const path=file+suffix;
@@ -63,17 +64,22 @@ export function transact<T>(file:string,sid:string,fn:(jobs:Job[],db:DatabaseSyn
   const db=new DatabaseSync(path);
   try {
     db.exec(`PRAGMA busy_timeout=1500; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS swarm(enabled INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,sid TEXT,body TEXT);
       CREATE TABLE IF NOT EXISTS requests(key TEXT PRIMARY KEY,digest TEXT);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,at INTEGER,job TEXT,task TEXT,action TEXT,child TEXT);`);
     const row=db.prepare('SELECT * FROM state WHERE id=1').get();
     check(!row || row.sid===sid,'Session mismatch');
-    const before=String(row?.body??'[]');
-    const jobs:Job[]=JSON.parse(before);
-    const result=fn(jobs,db);
-    const after=JSON.stringify(jobs);
-    if(after!==before) db.prepare('REPLACE INTO state VALUES (1,?,?)').run(sid,after);
+    const before = String(row?.body ?? '[]');
+    const stored: Job[] = JSON.parse(before);
+    const jobs = stored.filter(isWorkspaceJob);
+    const result = fn(jobs, db);
+    // Reinsert the untouched records at their original offsets, never in API results.
+    const merged = jobs.slice();
+    stored.forEach((job, index) => {
+      if (!isWorkspaceJob(job)) merged.splice(index, 0, job);
+    });
+    const after = JSON.stringify(merged);
+    if (after !== before) db.prepare('REPLACE INTO state VALUES (1,?,?)').run(sid, after);
     db.exec('COMMIT');
     return result;
   } finally { db.close(); }
@@ -81,23 +87,11 @@ export function transact<T>(file:string,sid:string,fn:(jobs:Job[],db:DatabaseSyn
 export function event(db:DatabaseSync,j:Job,action:string,t?:Task) {
   db.prepare('INSERT INTO events(at,job,task,action,child) VALUES(?,?,?,?,?)').run(Date.now(),j.id,t?.id??null,action,t?.sessionId??null);
 }
-export function swarmEnabled(db:DatabaseSync){return !!db.prepare('SELECT enabled FROM swarm WHERE enabled=1').get();}
-export function toggleSwarm(file:string,sid:string,on:boolean){
+export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{source:Source;assignments:Assignment[]}) {
   return transact(file,sid,(jobs,db)=>{
-    if(on)db.exec('INSERT OR IGNORE INTO swarm VALUES(1)');
-    else {
-      db.exec('DELETE FROM swarm');
-      for(const j of jobs)if(j.shared&&j.status==='running'){j.status='paused';event(db,j,'pause');}
-    }
-  });
-}
-export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{source:Source;assignments:Assignment[]},swarm?:{context:string;trial?:boolean;maxConcurrency?:number}) {
-  return transact(file,sid,(jobs,db)=>{
-    if(swarm)check(swarmEnabled(db),'请先开启 Swarm');
     if(c.action==='create'||c.action==='append'||c.action==='retry') {
       check(typeof c.key==='string' && c.key.length>0 && c.key.length<=160,'Request key required');
       const fields:unknown[]=[c.action,c.jobId,c.title,c.tasks,c.at,c.concurrency,flow];
-      if(swarm)fields.push(swarm.context,!!swarm.trial);
       if(c.action==='retry' &&c.taskId!==undefined){
         check(typeof c.taskId==='string' && c.taskId.trim(),'Invalid task id');
         fields.push(c.taskId);
@@ -110,12 +104,7 @@ export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{s
     if(c.action==='create') {
       check(typeof c.title==='string' && c.title.trim() && c.title.length<=120,'Invalid title');
       check(!c.at || (typeof c.at==='string' && Date.parse(c.at)>now),'Invalid schedule');
-      const j:Job={id:randomUUID(),created:now,title:c.title.trim(),at:c.at||undefined,concurrency:limit(c.concurrency,swarm),status:c.at?'scheduled':'running',tasks:input(c.tasks)};
-      if(swarm){
-        check(!flow&&!c.at&&typeof swarm.context==='string'&&swarm.context.trim()&&swarm.context.length<=16000,'共享上下文应为 1–16000 字符');
-        check(j.tasks.length<=100&&new Set(j.tasks.map(t=>t.text)).size===j.tasks.length,'每批 1–100 个不同目标');
-        j.shared=swarm.context.trim();j.trial=!!swarm.trial;
-      }
+      const j:Job={id:randomUUID(),created:now,title:c.title.trim(),at:c.at||undefined,concurrency:limit(c.concurrency),status:c.at?'scheduled':'running',tasks:input(c.tasks)};
       if(flow){
         check(flow.source && flow.assignments.length===j.tasks.length,'Invalid flow assignments');
         j.source=flow.source;
@@ -131,11 +120,9 @@ export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{s
     } else {
       const j=jobs.find(job=>job.id===c.jobId);
       check(j && j.status!=='cancelled','Job unavailable');
-      check(!!j.shared===!!swarm,'调度类型不匹配');
-      if(j.shared)check(['pause','resume','limit'].includes(c.action),'请直接打开原会话继续处理');
       switch(c.action){
         case 'pause': check(['running','scheduled'].includes(j.status),'Not running'); j.status='paused';break;
-        case 'resume': check(j.status==='paused','Not paused');if(j.trial&&j.tasks[0].status!=='queued'){check(j.tasks[0].status!=='running','试跑尚未结束');delete j.trial;}j.status=j.at&&Date.parse(j.at)>now?'scheduled':'running';break;
+        case 'resume': check(j.status==='paused','Not paused');j.status=j.at&&Date.parse(j.at)>now?'scheduled':'running';break;
         case 'cancel':
           check(j.status!=='completed','Already completed');j.status='cancelled';
           for(const t of j.tasks) if(t.status==='queued'||t.status==='running') {
@@ -152,7 +139,7 @@ export function command(file:string,sid:string,c:Command,now=Date.now(),flow?:{s
           }
           if(j.status==='review') j.status='running';break;
         }
-        case 'limit': j.concurrency=limit(c.concurrency,swarm);break;
+        case 'limit': j.concurrency=limit(c.concurrency);break;
         case 'append': check(!j.source,'请新建飞轮调度'); j.tasks.push(...input(c.tasks)); if(['completed','review'].includes(j.status)) j.status='running';break;
         default: throw new JobError('Unknown action');
       }
@@ -177,23 +164,17 @@ function expire(db:DatabaseSync,j:Job,now:number){
   for(const t of j.tasks) if(t.status==='running' && !(t.lease?.id && t.lease.expiresAt>now)){
     interrupt(db,j,t,now,'Worker lease expired');changed=true;
   }
-  if(changed){
-    settle(j);
-    if(j.trial&&j.status==='running')j.status='paused';
-  }
+  if(changed) settle(j);
 }
-export function claim(file:string,sid:string,at?:number,maxConcurrency=swarmCapacity()) {
+export function claim(file:string,sid:string,at?:number) {
   return transact(file,sid,(jobs,db)=>{
     const now=at??Date.now();
     for(const j of jobs) expire(db,j,now);
     const live=(j:Job)=>j.tasks.filter(t=>t.status==='running').length;
     const active=jobs.reduce((n,j)=>n+live(j),0);
-    const swarmMax=Math.min(maxConcurrency,swarmCapacity());
+    if(active>=maxWorkspaceConcurrency)return;
     for(const j of [...jobs].reverse()) {
-      if(active>=(j.shared?swarmMax:3))continue;
       if(j.status==='scheduled' && Date.parse(j.at!)<=now) j.status='running';
-      if(j.shared&&!swarmEnabled(db))continue;
-      if(j.trial&&j.tasks[0].status!=='queued')continue;
       if(j.status!=='running'||live(j)>=j.concurrency) continue;
       const t=j.tasks.find(t=>{
         if(!ready(j,t))return false;
@@ -208,7 +189,7 @@ export function claim(file:string,sid:string,at?:number,maxConcurrency=swarmCapa
       if(!t) { if(j.source) settle(j); continue; }
       t.lease={id:randomUUID(),heartbeatAt:now,expiresAt:now+leaseMs};
       t.status='running'; t.phase='starting'; t.started=now; delete t.error; t.attempt++; event(db,j,'claim',t);
-      return {jobId:j.id,title:j.title,task:t,source:j.source,shared:j.shared};
+      return {jobId:j.id,title:j.title,task:t,source:j.source};
     }
   });
 }
@@ -232,21 +213,6 @@ export function heartbeat(file:string,sid:string,lease:Lease,at?:number){
     t.lease!.heartbeatAt=now;t.lease!.expiresAt=now+leaseMs;
   });
 }
-// A lease may have waited for another parent's endpoint slot. Reserve launch
-// atomically so a lower limit drains running children without starting extras.
-export function startSwarmClaim(file:string,sid:string,lease:Lease){
-  let start=false;
-  withLease(file,sid,lease,undefined,(j,t,db)=>{
-    if(!j.shared||t.phase!=='starting')return;
-    const running=j.tasks.filter(x=>x.status==='running'&&x.phase==='running').length;
-    if(j.status==='running'&&swarmEnabled(db)&&running<j.concurrency){
-      t.phase='running';start=true;return;
-    }
-    delete t.phase;delete t.lease;delete t.started;
-    t.status='queued';t.attempt--;event(db,j,'requeue',t);
-  });
-  return start;
-}
 export function deferClaim(file:string,sid:string,lease:Lease,reason:string,at?:number){
   return withLease(file,sid,lease,at,(j,t,db)=>{
     delete t.phase;delete t.sessionId;delete t.lease;
@@ -266,7 +232,6 @@ export function report(file:string,sid:string,lease:Lease,patch:Pick<Task,'sessi
       t.finished=now;
     }
     event(db,j,patch.status,t);settle(j);
-    if(j.trial&&t.status!=='running'&&j.status==='running')j.status='paused';
   });
 }
 // Called once on cold start, before any new claims. Never replay an uncertain worker.
@@ -277,7 +242,6 @@ export function recover(file:string,sid:string) {
         interrupt(db,j,t,Date.now(),'Worker interrupted');
       }
       settle(j);
-      if(j.shared&&j.status==='running')j.status='paused';
     }
     return jobs;
   });

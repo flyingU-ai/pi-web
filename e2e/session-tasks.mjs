@@ -25,7 +25,7 @@ function fixture() {
       assignment:{warehouse:i<4?'zyd_431_1130':'示例仓',stem:'B001_TOP',role:roles[i%2],image:`det_${1+Math.floor(i/2)%2}.png`},
       result:i===0?'模拟 · 电阻，表面可见 102 标记':i===1?'模拟 · body × 1':undefined,
       sessionId:i<3||i===6?'child-'+i:undefined,status:i<2?'completed':i===2||i===6?'running':i===4?'interrupted':'queued',phase:i===2||i===6?'running':undefined,error:i===4?'Worker 租约过期，请核实结果':undefined}));
-    jobs.unshift({id:'swarm',title:'跨仓元件复核 · 模拟',status:'running',concurrency:2,source:{warehouse:'zyd_431_1130 · @示例仓',roles},tasks});
+    jobs.unshift({id:'flywheel',title:'跨仓元件复核 · 模拟',status:'running',concurrency:2,source:{warehouse:'zyd_431_1130 · @示例仓',roles},tasks});
   }
   window.posts = [];
   window.reads = 0;
@@ -163,19 +163,19 @@ test("SessionTasks: isolated desktop and mobile interactions", async t => {
   }
   await click('新建调度');await click('数据飞轮');await click('填入飞轮示例');await click('父会话拟单');await click('核验 stem.json 与裁图');await click('确认启动 · 8 项');
   await page.getByText(/候选收齐 1\/4/).waitFor();
-  await page.setViewportSize({width:1080,height:850});await shot('swarm');
+  await page.setViewportSize({width:1080,height:850});await shot('candidates');
   await page.getByRole('button',{name:'待审',exact:true}).first().click();
   await page.getByAltText('候选原图').evaluate(img=>img.decode());await shot('review');
   page.once('dialog',d=>d.accept());await click('退回');await page.getByText('已退回').waitFor();
   await click('异常 1');await page.getByText('已退回').waitFor();
-  const downloaded=page.waitForEvent('download');await click('下载候选报告');assert.match((await downloaded).suggestedFilename(),/swarm-.*json/);
-  await click('样本 4');await page.setViewportSize({width:360,height:780});await shot('swarm-mobile');
+  const downloaded=page.waitForEvent('download');await click('下载候选报告');assert.match((await downloaded).suggestedFilename(),/flywheel-.*json/);
+  await click('样本 4');await page.setViewportSize({width:360,height:780});await shot('candidates-mobile');
   await click('Worker');assert.equal(await page.locator('article').count(),8);
   assert.ok(await page.getByText('待校准',{exact:true}).count());await shot('worker-mobile');
   if(capture){
     await page.goto(new URL('preview.html',media).href);
-    await page.getByText('跨仓元件复核 · 模拟').first().waitFor({state:'attached'});await page.getByText('候选收齐 1/4 张').waitFor();await shot('swarm-mobile');
-    await page.setViewportSize({width:1080,height:850});await shot('swarm');
+    await page.getByText('跨仓元件复核 · 模拟').first().waitFor({state:'attached'});await page.getByText('候选收齐 1/4 张').waitFor();await shot('candidates-mobile');
+    await page.setViewportSize({width:1080,height:850});await shot('candidates');
     await page.getByRole('button',{name:'待审',exact:true}).first().click();await page.getByAltText('候选原图').evaluate(img=>img.decode());await shot('review');
   }
   assert.deepEqual(errors, []);

@@ -34,7 +34,6 @@ import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { SelectorRow } from "./SelectorRow";
 import { Ellipsis } from 'lucide-react';
-import { useSwarmDraft } from "./SwarmDraftInline";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
 export { filterModelOptions } from "./ModelSelector";
@@ -46,8 +45,6 @@ export interface AttachedImage {
 }
 
 interface Props {
-  selectedContext?: string;
-  swarmSessionId?: string;
   onSend: (message: string, images?: AttachedImage[]) => void;
   onAbort: () => void;
   onSteer?: (message: string, images?: AttachedImage[]) => void;
@@ -127,7 +124,6 @@ interface Props {
     tokenBudget: number;
     subagentMaxTurns: number;
   } | null;
-  swarmControl?: React.ReactNode;
   onUltraToggle?: (on: boolean) => void;
 }
 
@@ -628,8 +624,6 @@ export function sessionModelUnavailable(
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  selectedContext,
-  swarmSessionId,
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings: _modelScopeWarnings, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
@@ -662,7 +656,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   ultraOn = false,
   ultraAvailable = true,
   ultraLimits = null,
-  swarmControl,
   onUltraToggle,
 }: Props, ref) {
   const { t } = useI18n();
@@ -1072,10 +1065,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }, [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  const { interceptSwarm, swarmInline, swarmEnabled } = useSwarmDraft(swarmSessionId, clearInput, selectedContext);
   const handleSend = useCallback(async () => {
     const msg = value.trim();
-    if (planOpen || interceptSwarm(msg, attachedImages.length)) return;
+    if (planOpen) return;
     if (!msg && !attachedImages.length) return;
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
@@ -1083,7 +1075,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (isStreaming) return;
     clearInput();
     onSend(msg, attachedImages.length ? attachedImages : undefined);
-  }, [value, attachedImages, isStreaming, planOpen, interceptSwarm, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [value, attachedImages, isStreaming, planOpen, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
   const canSubmit = Boolean(value.trim() || attachedImages.length);
   const ultraTitle = !ultraAvailable
     ? t("chat.ultraUnavailable")
@@ -1326,7 +1318,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const sendQueued = useCallback((mode: "steer" | "followup") => {
     const msg = value.trim();
-    if (interceptSwarm(msg, attachedImages.length)) return;
     if (!msg && !attachedImages.length) return;
     onAudioUnlock?.();
     const images = attachedImages.length ? attachedImages : undefined;
@@ -1357,7 +1348,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     queue();
-  }, [value, attachedImages, interceptSwarm, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
+  }, [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -1765,7 +1756,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }}
       />}
       <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-        {swarmInline}
         <ModelErrorBanner error={modelError} />
         <ModelScopeWarningBanner
           warnings={
@@ -2330,7 +2320,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
-                : swarmEnabled ? `${t("chat.messagePlaceholder")} · /swarm 分工要求`
                 : t("chat.messagePlaceholder")
             }
             rows={1}
@@ -2647,7 +2636,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 {t("chat.ultra")}
               </button>
             )}
-            {swarmControl}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector

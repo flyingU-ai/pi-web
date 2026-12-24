@@ -37,3 +37,14 @@ test('tree rows keep status independent of count and time, dropping units first 
   assert.match(sidebar, /@container session-row .*205px.*session-msg-unit.*none/);
   assert.match(sidebar, /@container session-row .*175px.*session-row-count.*none/);
 });
+
+test('session mentions use row metadata without opening history and preserve image mentions', async () => {
+  assert.match(sidebar, /\{pairLabel \?\? "MS"\}\s*<\/button>\s*\) : null\}\s*\{onSessionMention && !session.transient/);
+  assert.match(sidebar, /event.stopPropagation\(\);\s*onSessionMention\(session.id, title\);\s*\}\}/);
+  const shell = await read('./AppShell.tsx');
+  assert.match(shell, /onSessionMention=\{showChat \? handleSessionMention : undefined\}/);
+  const handler = shell.match(/const handleSessionMention = useCallback\([\s\S]*?\n  \},/)[0];
+  assert.ok(handler.includes('chatInputRef.current?.insertText(`@session:${id} ${title'));
+  assert.doesNotMatch(handler, /fetch\(|handleOpenSession|onSelectSession|sendMessage/);
+  assert.match(shell, /onAtMention=\{showChat \? handleAtMention : undefined\}/);
+});

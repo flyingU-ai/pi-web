@@ -1,9 +1,9 @@
 import {useEffect,useState} from 'react';
 import {Check,Download,Network,RotateCcw,X,Table2} from 'lucide-react';
 import {adminFetchInit} from '@/lib/web-admin-client';
-import {summarize,exceptional,pending} from '../lib/swarm-summary';
+import {summarize,exceptional,pending} from '../lib/flywheel-summary';
 import type {Job} from './SessionTasks';
-import s from './SwarmBoard.module.css';
+import s from './FlywheelBoard.module.css';
 
 type Task=Job['tasks'][number];
 type Props={job:Job;url:string;tree:boolean;onTree:(v:boolean)=>void;busy:boolean;onAction:(p:object)=>void};
@@ -35,14 +35,14 @@ function Candidate({task,url,job,busy,onAction}:Props&{task:Task}){
     {task.review?<small>{task.review.by} · {new Date(task.review.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}</small>:job.status!=='cancelled'&&pending(task)&&result?<fieldset disabled={!ready||error||busy}><button onClick={()=>decide('retain')}><Check size={14}/>保留候选</button><button onClick={()=>decide('reject')}><X size={14}/>退回</button></fieldset>:exceptional(task)&&job.status!=='cancelled'&&<button disabled={busy||(task.attempt??0)>=3} onClick={()=>{if(confirm('核对已有结果后仅重试这一项？'))onAction({action:'retry',taskId:id});}}><RotateCcw size={14}/>单项重试</button>}
     </div></div>;
 }
-export function SwarmBoard(props:Props){
+export function FlywheelBoard(props:Props){
   const {job,tree,onTree}=props;
   const [filter,set]=useState('样本');const [picked,pick]=useState('');
   const {samples,report:r}=summarize(job);
   const roles=job.source!.roles;
   const rows=samples.filter(g=>filter==='样本'||g.some(filter==='待审'?pending:exceptional));
   function download(){
-    const a=document.createElement('a');a.download=`swarm-${job.id}.json`;a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    const a=document.createElement('a');a.download=`flywheel-${job.id}.json`;a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
   return <section className={s.board}>
     <div className={s.nav}>{['样本','待审','异常'].map((name,i)=><button key={name} aria-pressed={!tree&&name===filter} onClick={()=>{onTree(false);set(name);pick('');}}>{!i&&<Table2 size={14}/>}{name} {[r.samples,r.pending,r.errors+r.rejected][i]}</button>)}
