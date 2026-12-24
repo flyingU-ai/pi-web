@@ -14,8 +14,8 @@ const INTENTS = ["preview", "execute"];
 const ACTIONS = ["plan", "start", "status", "pause", "resume", "stop", "list", "adopt", "manifest", "inspect", "review"];
 const STATES = ["PLANNING", "PLANNED", "QUEUED", "RUNNING", "WAITING_PARENT", "PAUSED", "BLOCKED", "STOPPED",
   "FINISHED", "FINISHED_WITH_REVIEW"];
-const COUNTS = ["PENDING", "QUEUED", "RETRY_WAIT", "VISUAL", "APPROVED", "SENDING", "VERIFIED", "NEEDS_REVIEW",
-  "WAITING_PARENT", "HELD", "INCOMPLETE", "STOPPED"];
+const COUNTS = ["PENDING", "QUEUED", "RETRY_WAIT", "VISUAL", "APPROVED", "PREPARING", "LEASED", "SENDING",
+  "VERIFIED", "NEEDS_REVIEW", "WAITING_PARENT", "HELD", "CONFLICT", "COMMIT_UNKNOWN", "BOARD_HELD", "INCOMPLETE", "STOPPED"];
 const MiB = 1024 * 1024;
 const MAX_PNG = 64 * MiB;
 const MAX_TEXT = 50 * 1024;
@@ -141,7 +141,8 @@ function publicRun(data: unknown, expectedId?: string) {
   const summary: Record<string, unknown> = {};
   for (const key of ["total", "board_count", "workers", "verified", "sampled", "attempts", "needs_review", "remaining",
     "estimated_calls", "estimated_output_limit", "available_calls", "call_shortfall",
-    "queued", "held", "waiting_parent", "pending", "repaired", "failed", "running", "reviewed", "incomplete", "skipped", "active", "width", "circuits"]) {
+    "queued", "held", "waiting_parent", "pending", "repaired", "failed", "running", "reviewed", "incomplete", "skipped",
+    "active", "width", "circuits", "conflicts", "board_held"]) {
     if (count(source[key])) summary[key] = source[key];
   }
   for (const key of ["spent", "elapsed_s", "heartbeat", "started_at", "cooldown_until", "run_s", "visual_s", "commit_s", "verify_s"]) {
@@ -164,7 +165,9 @@ function publicRun(data: unknown, expectedId?: string) {
     "SEAT_EXPIRED", "POLICY_CHANGED", "SCOPE_MISMATCH", "REVIEW_CHANGED", "INPUT_LIMIT", "UNTRUSTED_RUNTIME",
     "EXECUTOR_NOT_CONFIGURED", "EXECUTOR_MODEL_MISMATCH", "EXECUTOR_MODEL_UNAVAILABLE", "INSUFFICIENT_MEMORY",
     "INSUFFICIENT_DISK", "INSUFFICIENT_SHM", "RUN_CALL_LIMIT", "GLOBAL_CALL_LIMIT", "RUN_TOKEN_LIMIT",
-    "GLOBAL_TOKEN_LIMIT", "BUDGET_UNAVAILABLE", "BUDGET_SHORTFALL", "RUN_PAUSED", "VERSION_NOT_ADMITTED", "DUPLICATE_EXECUTION"].includes(reason)) summary.error = reason;
+    "GLOBAL_TOKEN_LIMIT", "BUDGET_UNAVAILABLE", "BUDGET_SHORTFALL", "RUN_PAUSED", "VERSION_NOT_ADMITTED", "DUPLICATE_EXECUTION",
+    "COMMIT_UNKNOWN", "SUBMITTED_OR_CLAIMED", "LEASE_UNCONSUMED", "NOT_SENT", "STALE_PROOF", "QUALITY_CHANGED",
+    "PROTECTED_OR_HELD", "TARGET_CHANGED", "TRANSACTION_CONFLICT", "LEASE_MISMATCH"].includes(reason)) summary.error = reason;
   if (record(source.counts)) summary.counts = counters(source.counts, COUNTS);
   if (record(source.skipped)) summary.skipped = counters(source.skipped, [
     "EXPLICIT_EXCLUSION", "PROTECTED", "HUMAN_OR_UNKNOWN", "UNKNOWN_SOURCE", "NOT_REQUESTED", "INVALID_CROP",
@@ -253,7 +256,9 @@ function publicInspection(data: unknown, run_id: string, canView: boolean) {
   const { key, version, oid, reason, findings, raw, overlay } = data;
   if (data.empty !== undefined || !digest(key) || !digest(version) || !count(oid) || !note(reason)
     || !Array.isArray(findings) || findings.length > 1000 || !findings.every(note)) throw BAD_RESPONSE;
-  const metadata = { run_id, key, version, ...identity(data), oid, reason, findings, images: [] as string[], hold_only: raw == null || !canView };
+  const stale = typeof data.stale === "string" && ["STALE_PROOF", "EVIDENCE_CHANGED"].includes(data.stale) ? data.stale : undefined;
+  const metadata = { run_id, key, version, ...identity(data), oid, reason, findings,
+    ...(stale ? { stale } : {}), images: [] as string[], hold_only: raw == null || !canView || !!stale };
   const images = [];
   if (raw != null) {
     images.push(png(raw, 64 * 1024 ** 2));
